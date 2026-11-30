@@ -268,11 +268,20 @@ def register(bot, require_admin, get_channel, run_event):
         try:
             await refresh(interaction.guild)
             if alert:
+                # Reuse the existing points log; never post administrative updates
+                # in the schedule channel or mention the team for these updates.
                 cfg = await settings(interaction.guild_id)
-                ch = await get_channel(interaction.guild,cfg["channel_id"])
-                if ch:
-                    role = cfg["reminder_role"]
-                    await ch.send((f"<@&{role}> " if role else "")+message,allowed_mentions=discord.AllowedMentions(roles=[discord.Object(id=role)] if role else False,users=False,everyone=False))
+                log_id = await bot.pool.fetchval("SELECT log_channel_id FROM guild_settings WHERE guild_id=$1",interaction.guild_id)
+                ch = await get_channel(interaction.guild,log_id)
+                if ch and cfg and ch.id != cfg["channel_id"]:
+                    try:
+                        await ch.send(message,allowed_mentions=NONE)
+                    except discord.HTTPException:
+                        log.exception("Could not post scrim change to configured log channel")
+                        message += " (Saved; could not post to the log channel.)"
+                else:
+                    log.warning("Missing or invalid scrim log channel for guild %s",interaction.guild_id)
+                    message += " (Saved; configure a separate log channel with /points setup.)"
             await interaction.followup.send(message,ephemeral=True)
         except (discord.HTTPException,ValueError):
             log.exception("Schedule saved but Discord refresh failed")
