@@ -9,9 +9,9 @@ A Discord bot for KillSwitch's competitive team, using **Railway + PostgreSQL**.
 
 The bot maintains **one shared, pinned dashboard** in `#scrim-schedule`. It displays Monday–Sunday, with confirmed scrims, rest days and pending dates. The same message updates automatically when admins make changes and rolls over on Monday at midnight Eastern time (checked once per minute while online, or on startup after downtime). Future-week scrims can be entered ahead of time.
 
-### Shared matchup dropdown
+### Always-visible matchup cards
 
-Every matchup is named **KillSwitch vs. [Opponent]**. No team logos are required. Choose a confirmed matchup from the dropdown to expand its details within the same dashboard message:
+Every matchup is named **KillSwitch vs. [Opponent]**. No team logos are required. Every confirmed matchup this week has its own always-visible card below the pinned weekly overview:
 
 - Date, local start time, BO3/BO5 and expected duration.
 - Up to three uploaded PNG, JPG or WebP opponent screenshots (4 MB each).
@@ -19,7 +19,7 @@ Every matchup is named **KillSwitch vs. [Opponent]**. No team logos are required
 - Starting six and substitutes, when assigned.
 - Individual Google Calendar event link and optional opponent faction link.
 
-Select **Collapse matchup details** to return to the compact schedule. The selection is shared across the team, not private to the person who clicked. Attendance closes at the scheduled start; changing a match's start time clears existing RSVPs. There is no match history interface or result tracking.
+No dropdown or collapse control is required. The bot updates existing cards as details and RSVPs change. Previous-week cards are automatically deleted from Discord at weekly rollover, and cancelled or rescheduled-out-of-week cards are removed. The pinned overview is refreshed in place. Attendance closes at the scheduled start; changing a match's start time clears existing RSVPs. There is no match history interface or result tracking.
 
 ### Scheduling commands
 
@@ -123,7 +123,7 @@ Administrative commands use the **Manage Server** Discord permission in this cod
 4. Create a read-only `#scrim-schedule` channel. Members need View Channel and Use Application Commands; the bot needs Send Messages, Embed Links, Attach Files, Read Message History and Manage Messages (for pinning), as well as access to the channel.
 5. Run `/scrim setup channel:#scrim-schedule` and add your first scrim.
 6. For live calendar subscriptions, enable a Railway public HTTPS domain and configure the optional variables below; redeploy and run `/scrim refresh`.
-7. Verify the dashboard, dropdown, images, attendance, reminders and existing points commands before relying on them in production.
+7. Verify the dashboard, matchup cards, images, attendance, reminders and existing points commands before relying on them in production.
 
 | Variable | Purpose |
 | --- | --- |
