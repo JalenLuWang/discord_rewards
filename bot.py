@@ -87,6 +87,7 @@ class PointsBot(commands.Bot):
         self.pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5, command_timeout=20)
         async with self.pool.acquire() as db:
             await db.execute(SCHEMA)
+        await initialize_scrims()
         if GUILD_ID:
             target = discord.Object(id=GUILD_ID)
             self.tree.copy_global_to(guild=target)
@@ -96,6 +97,7 @@ class PointsBot(commands.Bot):
         log.info("Registered %s slash commands", len(synced))
 
     async def close(self):
+        await stop_scrims()
         if self.pool:
             await self.pool.close()
         await super().close()
@@ -610,5 +612,7 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
         pass
 
 bot.tree.add_command(points)
+from scrim_schedule import register as register_scrims
+initialize_scrims, stop_scrims = register_scrims(bot, require_admin, get_channel, run_event)
 if __name__ == "__main__":
     bot.run(TOKEN,log_handler=None)
