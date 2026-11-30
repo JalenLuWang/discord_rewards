@@ -3,6 +3,8 @@ import asyncio
 import io
 import logging
 import os
+import secrets
+from aiohttp import web
 from datetime import datetime, timedelta, timezone, date
 from zoneinfo import ZoneInfo
 from urllib.parse import urlencode
@@ -16,8 +18,9 @@ NONE = discord.AllowedMentions.none()
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scrim_settings (
  guild_id BIGINT PRIMARY KEY, channel_id BIGINT NOT NULL, dashboard_id BIGINT,
- reminder_role BIGINT, calendar_url TEXT
+ reminder_role BIGINT, calendar_url TEXT, feed_token TEXT
 );
+ALTER TABLE scrim_settings ADD COLUMN IF NOT EXISTS feed_token TEXT;
 CREATE TABLE IF NOT EXISTS scrim_events (
  id BIGSERIAL PRIMARY KEY, guild_id BIGINT NOT NULL, opponent TEXT NOT NULL,
  starts_at TIMESTAMPTZ NOT NULL, duration INTEGER NOT NULL,
@@ -201,8 +204,13 @@ def register(bot, require_admin, get_channel, run_event):
             embed.add_field(name=day.strftime("%A • %b %d"),value=value,inline=False)
         embed.set_footer(text="Live schedule • /scrim calendar to download upcoming events")
         view = discord.ui.View(timeout=None)
+        base = os.getenv("SCRIM_PUBLIC_URL", "").rstrip("/")
+        feed = f"{base}/calendar/{cfg['feed_token']}.ics" if base and cfg["feed_token"] else None
+        if feed:
+            view.add_item(discord.ui.Button(label="Calendar subscription (.ics)",url=feed))
+            view.add_item(discord.ui.Button(label="Google Calendar",url="https://calendar.google.com/calendar/u/0/r/settings/addbyurl?" + urlencode({"cid":feed})))
         if cfg["calendar_url"]:
-            view.add_item(discord.ui.Button(label="Subscribe to team calendar",url=cfg["calendar_url"]))
+            view.add_item(discord.ui.Button(label="Shared calendar",url=cfg["calendar_url"]))
         msg = None
         if cfg["dashboard_id"]:
             try:
@@ -266,9 +274,9 @@ def register(bot, require_admin, get_channel, run_event):
         await i.response.defer(ephemeral=True)
         async with lock(i.guild_id):
             previous = await settings(i.guild_id)
-            await bot.pool.execute("""INSERT INTO scrim_settings VALUES($1,$2,NULL,$3,$4)
+            await bot.pool.execute("""INSERT INTO scrim_settings(guild_id,channel_id,dashboard_id,reminder_role,calendar_url,feed_token) VALUES($1,$2,NULL,$3,$4,$5)
                 ON CONFLICT(guild_id) DO UPDATE SET channel_id=$2,reminder_role=$3,calendar_url=$4,
-                dashboard_id=CASE WHEN scrim_settings.channel_id=$2 THEN scrim_settings.dashboard_id ELSE NULL END""",i.guild_id,channel.id,reminder_role.id if reminder_role else None,calendar_url)
+                dashboard_id=CASE WHEN scrim_settings.channel_id=$2 THEN scrim_settings.dashboard_id ELSE NULL END""",i.guild_id,channel.id,reminder_role.id if reminder_role else None,calendar_url,secrets.token_urlsafe(32))
             if previous and previous["channel_id"] != channel.id and previous["dashboard_id"]:
                 old = await get_channel(i.guild,previous["channel_id"])
                 if old:
@@ -292,7 +300,7 @@ def register(bot, require_admin, get_channel, run_event):
             async with bot.pool.acquire() as db:
                 async with db.transaction():
                     if await db.fetchval("SELECT 1 FROM scrim_rest_days WHERE guild_id=$1 AND day=$2",i.guild_id,dt.date()):
-                        raise ValueError("Remove the rest day first.")
+                        await i.followup.send("Remove the rest day first.",ephemeral=True); return
                     eid = await db.fetchval("INSERT INTO scrim_events(guild_id,opponent,starts_at,duration,format,faction_url) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",i.guild_id,opponent,dt,duration,format.value,faction_url)
                     if data: await db.execute("INSERT INTO scrim_images(event_id,data,extension) VALUES($1,$2,$3)",eid,*data)
             await finish(i,f"Scrim #{eid} confirmed vs. {clean(opponent)} — {stamp(dt)}.",True)
@@ -418,7 +426,27 @@ def register(bot, require_admin, get_channel, run_event):
         await bot.wait_until_ready()
 
     bot.tree.add_command(group)
+    runner = None
+    async def feed(request):
+        cfg = await bot.pool.fetchrow('SELECT guild_id FROM scrim_settings WHERE feed_token=$1',request.match_info['token'])
+        if not cfg: raise web.HTTPNotFound()
+        rows = await bot.pool.fetch("SELECT * FROM scrim_events WHERE guild_id=$1 AND status='confirmed' AND starts_at>=now() ORDER BY starts_at",cfg['guild_id'])
+        return web.Response(body=ics(rows),content_type='text/calendar',headers={'Cache-Control':'no-store','Content-Disposition':'inline; filename=scrims.ics'})
     async def initialize():
+        nonlocal runner
         await bot.pool.execute(SCHEMA)
+        for cfg in await bot.pool.fetch('SELECT guild_id FROM scrim_settings WHERE feed_token IS NULL'):
+            await bot.pool.execute('UPDATE scrim_settings SET feed_token=$2 WHERE guild_id=$1',cfg['guild_id'],secrets.token_urlsafe(32))
+        for r in await bot.pool.fetch("SELECT * FROM scrim_events WHERE status='confirmed' AND message_id IS NOT NULL AND starts_at>now()"):
+            bot.add_view(MatchView(r),message_id=r['message_id'])
+        if os.getenv('SCRIM_PUBLIC_URL') and os.getenv('PORT'):
+            app = web.Application()
+            app.router.add_get('/calendar/{token}.ics',feed)
+            runner = web.AppRunner(app,access_log=None)
+            await runner.setup()
+            await web.TCPSite(runner,'0.0.0.0',int(os.environ['PORT'])).start()
         tick.start()
-    return initialize, tick.cancel
+    async def stop():
+        tick.cancel()
+        if runner: await runner.cleanup()
+    return initialize, stop
