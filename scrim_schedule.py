@@ -217,7 +217,7 @@ def register(bot, require_admin, get_channel, run_event):
             day = (start+timedelta(days=i)).date()
             matches = [r for r in rows if r["starts_at"].astimezone(ET).date()==day]
             matches_text = [f"🟢 **KillSwitch vs. {clean(r['opponent'])}** • {stamp(r['starts_at'],'t')} • {r['format']} · #{r['id']}" for r in matches]
-            value = "\n".join(matches_text) if matches_text else ("🌙 Rest day" if day in rest else ("— No scrim" if day < now.astimezone(ET).date() else "🟡 Pending"))
+            value = "\n".join(matches_text) if matches_text else ("🌙 Rest day" if day in rest else ("— No scrim" if day < now.astimezone(ET).date() else "🟡 Scrim Scheduling in Progress"))
             lines.append(f"**{day.strftime('%A • %b %d')}**\n{value}")
         lines.append("-# Live schedule • /scrim calendar to download upcoming events")
         header = [discord.ui.TextDisplay("\n\n".join(lines)[:3500])]
