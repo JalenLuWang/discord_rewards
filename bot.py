@@ -95,6 +95,8 @@ class PointsBot(commands.Bot):
         else:
             synced = await self.tree.sync()
         log.info("Registered %s slash commands", len(synced))
+        log.info("Registered command groups: %s", ", ".join(c.name for c in synced))
+        log.info("KillSwitch scheduling release active; Git commit: %s", os.getenv("RAILWAY_GIT_COMMIT_SHA", "unknown"))
 
     async def close(self):
         await stop_scrims()
