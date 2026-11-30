@@ -95,7 +95,8 @@ def clean(s):
     return discord.utils.escape_markdown(s)
 
 def register(bot, require_admin, get_channel, run_event):
-    group = app_commands.Group(name="scrim", description="Team schedule and attendance", guild_only=True)
+    group = app_commands.Group(name="scrim", description="Team schedule and attendance")
+    app_commands.guild_only()(group)
     locks = {}
     def lock(gid):
         return locks.setdefault(gid, asyncio.Lock())
