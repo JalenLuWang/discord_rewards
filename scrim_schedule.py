@@ -124,7 +124,7 @@ def register(bot, require_admin, get_channel, run_event):
             raise ValueError("Upload a PNG, JPG or WebP image.")
         return data, ext
 
-    class MatchView(discord.ui.View):
+    class MatchView:
         def __init__(self, row, view):
             self.view_target = view
             view.add_item(discord.ui.Button(label="Match calendar",url=google_link(row),row=2))
@@ -285,7 +285,7 @@ def register(bot, require_admin, get_channel, run_event):
             await interaction.followup.send(message+" Saved, but channel refresh failed. Check permissions and run /scrim refresh.",ephemeral=True)
 
     @group.command(name="setup",description="Configure the schedule channel and optional calendar subscription")
-    async def setup(i:discord.Interaction,channel:discord.TextChannel,reminder_role:discord.Role=None,calendar_url: str=None):
+    async def setup(i:discord.Interaction,channel:discord.TextChannel,calendar_url: str=None):
         if not await require_admin(i): return
         if calendar_url and not calendar_url.startswith("https://"):
             await i.response.send_message("Use an HTTPS calendar subscription link.",ephemeral=True); return
@@ -294,7 +294,7 @@ def register(bot, require_admin, get_channel, run_event):
             previous = await settings(i.guild_id)
             await bot.pool.execute("""INSERT INTO scrim_settings(guild_id,channel_id,dashboard_id,reminder_role,calendar_url,feed_token) VALUES($1,$2,NULL,$3,$4,$5)
                 ON CONFLICT(guild_id) DO UPDATE SET channel_id=$2,reminder_role=$3,calendar_url=$4,
-                dashboard_id=CASE WHEN scrim_settings.channel_id=$2 THEN scrim_settings.dashboard_id ELSE NULL END""",i.guild_id,channel.id,reminder_role.id if reminder_role else None,calendar_url,secrets.token_urlsafe(32))
+                dashboard_id=CASE WHEN scrim_settings.channel_id=$2 THEN scrim_settings.dashboard_id ELSE NULL END""",i.guild_id,channel.id,None,calendar_url,secrets.token_urlsafe(32))
             if previous and previous["channel_id"] != channel.id and previous["dashboard_id"]:
                 old = await get_channel(i.guild,previous["channel_id"])
                 if old:
