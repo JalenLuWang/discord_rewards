@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS scrim_events (
  roster TEXT, reminders INTEGER[] NOT NULL DEFAULT '{}',
  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE scrim_events ADD COLUMN IF NOT EXISTS notes TEXT;
+CREATE TABLE IF NOT EXISTS scrim_dashboard_pages (
+ guild_id BIGINT NOT NULL, page INTEGER NOT NULL, channel_id BIGINT NOT NULL,
+ message_id BIGINT NOT NULL, PRIMARY KEY(guild_id,page)
+);
 CREATE TABLE IF NOT EXISTS scrim_rest_days (
  guild_id BIGINT NOT NULL, day DATE NOT NULL, PRIMARY KEY(guild_id,day)
 );
@@ -124,55 +129,74 @@ def register(bot, require_admin, get_channel, run_event):
             raise ValueError("Upload a PNG, JPG or WebP image.")
         return data, ext
 
-    class MatchView:
-        def __init__(self, row, view):
-            self.view_target = view
-            view.add_item(discord.ui.Button(label="Match calendar",url=google_link(row),row=2))
-            if row["faction_url"]:
-                view.add_item(discord.ui.Button(label="View faction",url=row["faction_url"],row=2))
-            for label, answer, style in [
-                ("Available","yes",discord.ButtonStyle.success),
-                ("Tentative","maybe",discord.ButtonStyle.secondary),
-                ("Unavailable","no",discord.ButtonStyle.danger)]:
-                button = discord.ui.Button(label=label,style=style,custom_id=f"scrim:{row['id']}:{answer}",row=3)
-                async def callback(interaction, answer=answer, eid=row["id"]):
-                    await interaction.response.defer(ephemeral=True)
-                    async with lock(interaction.guild_id):
-                        current = await event(interaction.guild_id,eid)
-                        if not current or current["status"] != "confirmed" or current["starts_at"] <= datetime.now(timezone.utc):
-                            await interaction.followup.send("Attendance is closed.",ephemeral=True)
-                            return
-                        await bot.pool.execute("""INSERT INTO scrim_rsvp VALUES($1,$2,$3)
-                            ON CONFLICT(event_id,user_id) DO UPDATE SET answer=$3""",eid,interaction.user.id,answer)
-                        cfg = await settings(interaction.guild_id)
-                        channel = await get_channel(interaction.guild,cfg["channel_id"]) if cfg else None
-                        if channel:
-                            await publish_match(channel,current,datetime.now(timezone.utc))
-                    await interaction.followup.send("Attendance updated.",ephemeral=True)
-                button.callback = callback
-                view.add_item(button)
+    def button(label,url):
+        return discord.ui.Button(label=label,url=url)
 
-    async def match_content(row):
+    def attendance_row(row):
+        buttons = []
+        for label, answer, style in [
+            ("Available","yes",discord.ButtonStyle.success),
+            ("Tentative","maybe",discord.ButtonStyle.secondary),
+            ("Unavailable","no",discord.ButtonStyle.danger)]:
+            item = discord.ui.Button(label=label,style=style,custom_id=f"scrim:{row['id']}:{answer}")
+            async def callback(interaction, answer=answer, eid=row["id"]):
+                await interaction.response.defer(ephemeral=True)
+                async with lock(interaction.guild_id):
+                    current = await event(interaction.guild_id,eid)
+                    if not current or current["status"] != "confirmed" or current["starts_at"] <= datetime.now(timezone.utc):
+                        await interaction.followup.send("Attendance is closed.",ephemeral=True)
+                        return
+                    await bot.pool.execute("""INSERT INTO scrim_rsvp VALUES($1,$2,$3)
+                        ON CONFLICT(event_id,user_id) DO UPDATE SET answer=$3""",eid,interaction.user.id,answer)
+                    try:
+                        await refresh(interaction.guild)
+                    except (discord.HTTPException, ValueError):
+                        log.exception("Attendance saved but dashboard refresh failed")
+                        await interaction.followup.send("Attendance saved; dashboard refresh failed. Ask an admin to run /scrim refresh.",ephemeral=True)
+                        return
+                await interaction.followup.send("Attendance updated.",ephemeral=True)
+            item.callback = callback
+            buttons.append(item)
+        return discord.ui.ActionRow(*buttons)
+
+    async def match_content(row,now):
         eid = row["id"]
-        embed = discord.Embed(title=f"KillSwitch vs. {clean(row['opponent'])}",color=0x23a559,
-            description=f"**{stamp(row['starts_at'])}** • {row['format']}\n{stamp(row['starts_at'],'R')} • {row['duration']} min")
-        embed.set_footer(text=f"Confirmed • Scrim #{eid}")
+        lines = [f"## KillSwitch vs. {clean(row['opponent'])}",
+                 f"**{stamp(row['starts_at'])}** • {row['format']}",
+                 f"{stamp(row['starts_at'],'R')} • {row['duration']} min"]
         responses = await bot.pool.fetch("SELECT user_id,answer FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",eid)
         for name,answer in [("Available","yes"),("Tentative","maybe"),("Unavailable","no")]:
             users = [f"<@{r['user_id']}>" for r in responses if r["answer"]==answer]
-            embed.add_field(name=f"{name} ({len(users)})",value=(" ".join(users) or "—")[:350],inline=False)
+            shown = " ".join(users[:25]) or "—"
+            if len(users)>25: shown += f" (+{len(users)-25} more)"
+            lines.append(f"**{name} ({len(users)})**\n{shown}")
         if row["roster"]:
-            embed.add_field(name="Starting six / substitutes",value=clean(row["roster"])[:900],inline=False)
+            lines.append("**Starting six / substitutes**\n"+clean(row["roster"])[:900])
+        if row["notes"]:
+            lines.append("**Match notes**\n"+clean(row["notes"])[:500])
+        lines.append(f"-# Confirmed • Scrim #{eid}")
+        children = [discord.ui.TextDisplay("\n".join(lines))]
         images = await bot.pool.fetch("SELECT id,data,extension FROM scrim_images WHERE event_id=$1 ORDER BY id",eid)
-        files, embeds = [], [embed]
+        files, media = [], []
         for im in images:
             name = f"opponent-{im['id']}.{im['extension']}"
-            files.append(discord.File(io.BytesIO(im["data"]),filename=name))
-            target = embed if len(files)==1 else discord.Embed(color=0x23a559)
-            target.set_image(url="attachment://"+name)
-            if target is not embed:
-                embeds.append(target)
-        return embeds, files
+            files.append((name, bytes(im["data"])))
+            media.append(discord.MediaGalleryItem(media="attachment://"+name))
+        if media:
+            children.append(discord.ui.MediaGallery(*media))
+        links = [button("Match calendar",google_link(row))]
+        if row["faction_url"]:
+            links.append(button("View faction",row["faction_url"]))
+        children.append(discord.ui.ActionRow(*links))
+        if row["starts_at"] > now:
+            children.append(attendance_row(row))
+        return discord.ui.Container(*children,accent_color=0x23a559),files
+
+    def component_count(item):
+        return 1 + sum(component_count(c) for c in getattr(item,"children",[]))
+
+    def text_length(item):
+        return (len(item.content) if isinstance(item,discord.ui.TextDisplay) else 0) + sum(text_length(c) for c in getattr(item,"children",[]))
 
     async def refresh(guild):
         cfg = await settings(guild.id)
@@ -186,74 +210,90 @@ def register(bot, require_admin, get_channel, run_event):
         rows = await bot.pool.fetch("""SELECT * FROM scrim_events WHERE guild_id=$1 AND status='confirmed'
             AND starts_at >= $2 AND starts_at < $3 ORDER BY starts_at,id""",guild.id,start,end)
         rest = {r["day"] for r in await bot.pool.fetch("SELECT day FROM scrim_rest_days WHERE guild_id=$1",guild.id)}
-        embed = discord.Embed(title="📅 KILLSWITCH WEEKLY SCHEDULE",description=f"**{start:%B %d} – {(end-timedelta(days=1)):%B %d, %Y}**\nAll times display in your local time zone.",color=0x5865f2)
+        lines = ["# 📅 KILLSWITCH WEEKLY SCHEDULE",
+                 f"**{start:%B %d} – {(end-timedelta(days=1)):%B %d, %Y}**",
+                 "All times display in your local time zone."]
         for i in range(7):
             day = (start+timedelta(days=i)).date()
             matches = [r for r in rows if r["starts_at"].astimezone(ET).date()==day]
-            lines = [f"🟢 **KillSwitch vs. {clean(r['opponent'])}** • {stamp(r['starts_at'],'t')} • {r['format']} · #{r['id']}" for r in matches]
-            value = "\n".join(lines)[:650] if lines else ("🌙 Rest day" if day in rest else ("— No scrim" if day < now.astimezone(ET).date() else "🟡 Pending"))
-            embed.add_field(name=day.strftime("%A • %b %d"),value=value,inline=False)
-        embed.set_footer(text="Live schedule • /scrim calendar to download upcoming events")
-        view = discord.ui.View(timeout=None)
+            matches_text = [f"🟢 **KillSwitch vs. {clean(r['opponent'])}** • {stamp(r['starts_at'],'t')} • {r['format']} · #{r['id']}" for r in matches]
+            value = "\n".join(matches_text) if matches_text else ("🌙 Rest day" if day in rest else ("— No scrim" if day < now.astimezone(ET).date() else "🟡 Pending"))
+            lines.append(f"**{day.strftime('%A • %b %d')}**\n{value}")
+        lines.append("-# Live schedule • /scrim calendar to download upcoming events")
+        header = [discord.ui.TextDisplay("\n\n".join(lines)[:3500])]
+        links = []
         base = os.getenv("SCRIM_PUBLIC_URL", "").rstrip("/")
         feed = f"{base}/calendar/{cfg['feed_token']}.ics" if base and cfg["feed_token"] else None
         if feed:
-            view.add_item(discord.ui.Button(label="Calendar subscription (.ics)",url=feed,row=0))
-            view.add_item(discord.ui.Button(label="Google Calendar",url="https://calendar.google.com/calendar/u/0/r/settings/addbyurl?" + urlencode({"cid":feed}),row=0))
+            links.extend([button("Calendar subscription (.ics)",feed),button("Google Calendar","https://calendar.google.com/calendar/u/0/r/settings/addbyurl?" + urlencode({"cid":feed}))])
         if cfg["calendar_url"]:
-            view.add_item(discord.ui.Button(label="Shared calendar",url=cfg["calendar_url"],row=0))
-        # The overview never contains hidden or selected matchup details.
-        embeds, files = [embed], []
-        msg = None
-        if cfg["dashboard_id"]:
-            try:
-                msg = await channel.fetch_message(cfg["dashboard_id"])
-            except discord.NotFound:
-                pass
-        if msg:
-            await msg.edit(embeds=embeds,attachments=files,view=view,allowed_mentions=NONE)
-        else:
-            msg = await channel.send(embeds=embeds,files=files,view=view,allowed_mentions=NONE)
-            await bot.pool.execute("UPDATE scrim_settings SET dashboard_id=$2 WHERE guild_id=$1",guild.id,msg.id)
-            try:
-                await msg.pin(reason="Official KillSwitch scrim schedule")
-            except discord.HTTPException:
-                log.warning("Unable to pin scrim dashboard")
-        active_ids = {r["id"] for r in rows}
-        tracked = await bot.pool.fetch("SELECT * FROM scrim_events WHERE guild_id=$1 AND message_id IS NOT NULL",guild.id)
-        for r in tracked:
-            if r["id"] in active_ids and r["message_channel"] == channel.id:
-                continue
-            old = await get_channel(guild,r["message_channel"])
+            links.append(button("Shared calendar",cfg["calendar_url"]))
+        if links:
+            header.append(discord.ui.ActionRow(*links))
+        overview = discord.ui.Container(*header,accent_color=0x5865f2)
+        # Pack complete match cards in chronological order within Discord V2 limits.
+        pages = [([overview],[])]
+        for r in rows:
+            card,files = await match_content(r,now)
+            items,existing = pages[-1]
+            if (sum(component_count(x) for x in items)+component_count(card)>40
+                or sum(text_length(x) for x in items)+text_length(card)>3900
+                or len(existing)+len(files)>10
+                or sum(len(data) for _,data in existing+files)>20*1024*1024):
+                items,existing = [discord.ui.TextDisplay(f"## KillSwitch weekly schedule • continued ({len(pages)+1})")],[]
+                pages.append((items,existing))
+            items.append(card)
+            existing.extend(files)
+        old_pages = {r["page"]:r for r in await bot.pool.fetch("SELECT * FROM scrim_dashboard_pages WHERE guild_id=$1",guild.id)}
+        async def delete_tracked(channel_id,message_id):
+            old = await get_channel(guild,channel_id)
             if old:
                 try:
-                    await old.get_partial_message(r["message_id"]).delete()
+                    await old.get_partial_message(message_id).delete()
                 except discord.NotFound:
                     pass
+            elif guild.get_channel(channel_id) is not None:
+                raise ValueError("Could not access previous dashboard channel.")
+        # Reuse messages by page index, not by event. This keeps their order
+        # stable even when opponents are moved or inserted earlier in the week.
+        for index,(items,attachments) in enumerate(pages):
+            view = discord.ui.LayoutView(timeout=None)
+            for item in items:
+                view.add_item(item)
+            files = [discord.File(io.BytesIO(data),filename=name) for name,data in attachments]
+            previous = old_pages.get(index) if index else None
+            mid = cfg["dashboard_id"] if index==0 else (previous["message_id"] if previous and previous["channel_id"]==channel.id else None)
+            msg = None
+            if mid:
+                try:
+                    msg = await channel.fetch_message(mid)
+                except discord.NotFound:
+                    pass
+            if msg:
+                await msg.edit(content=None,embeds=[],attachments=files,view=view,allowed_mentions=NONE)
+            else:
+                msg = await channel.send(view=view,files=files,allowed_mentions=NONE)
+            if index==0:
+                await bot.pool.execute("UPDATE scrim_settings SET dashboard_id=$2 WHERE guild_id=$1",guild.id,msg.id)
+                if not msg.pinned:
+                    try:
+                        await msg.pin(reason="Official KillSwitch scrim schedule")
+                    except discord.HTTPException:
+                        log.warning("Unable to pin scrim dashboard")
+            else:
+                if previous and previous["channel_id"]!=channel.id:
+                    await delete_tracked(previous["channel_id"],previous["message_id"])
+                await bot.pool.execute("""INSERT INTO scrim_dashboard_pages VALUES($1,$2,$3,$4)
+                    ON CONFLICT(guild_id,page) DO UPDATE SET channel_id=$3,message_id=$4""",guild.id,index,channel.id,msg.id)
+        for index,previous in old_pages.items():
+            if index>=len(pages):
+                await delete_tracked(previous["channel_id"],previous["message_id"])
+                await bot.pool.execute("DELETE FROM scrim_dashboard_pages WHERE guild_id=$1 AND page=$2",guild.id,index)
+        # Retire standalone cards from the old implementation only after publishing.
+        tracked = await bot.pool.fetch("SELECT * FROM scrim_events WHERE guild_id=$1 AND message_id IS NOT NULL",guild.id)
+        for r in tracked:
+            await delete_tracked(r["message_channel"],r["message_id"])
             await bot.pool.execute("UPDATE scrim_events SET message_id=NULL,message_channel=NULL WHERE id=$1",r["id"])
-        for r in rows:
-            await publish_match(channel,r,now)
-
-    async def publish_match(channel,row,now):
-        details, files = await match_content(row)
-        view = discord.ui.View(timeout=None)
-        if row["starts_at"] > now:
-            MatchView(row,view)
-        else:
-            view.add_item(discord.ui.Button(label="Match calendar",url=google_link(row),row=2))
-            if row["faction_url"]:
-                view.add_item(discord.ui.Button(label="View faction",url=row["faction_url"],row=2))
-        msg = None
-        if row["message_id"] and row["message_channel"] == channel.id:
-            try:
-                msg = await channel.fetch_message(row["message_id"])
-            except discord.NotFound:
-                pass
-        if msg:
-            await msg.edit(embeds=details,attachments=files,view=view,allowed_mentions=NONE)
-        else:
-            msg = await channel.send(embeds=details,files=files,view=view,allowed_mentions=NONE)
-            await bot.pool.execute("UPDATE scrim_events SET message_id=$2,message_channel=$3 WHERE id=$1",row["id"],msg.id,channel.id)
 
     async def begin(interaction):
         if not await require_admin(interaction):
@@ -326,9 +366,10 @@ def register(bot, require_admin, get_channel, run_event):
                     if data: await db.execute("INSERT INTO scrim_images(event_id,data,extension) VALUES($1,$2,$3)",eid,*data)
             await finish(i,f"Scrim #{eid} confirmed vs. {clean(opponent)} — {stamp(dt)}.",True)
 
-    @group.command(name="edit",description="Update opponent, date, time or format of a scrim")
+    @group.command(name="edit",description="Edit scrim details without resetting attendance votes")
+    @app_commands.describe(image="Replace existing scouting screenshots with this image",notes="Optional match details or instructions")
     @app_commands.choices(format=[app_commands.Choice(name=x,value=x) for x in ("BO3","BO5")])
-    async def edit(i:discord.Interaction,event_id:int,opponent:app_commands.Range[str,1,100]=None,day:str=None,time:str=None,format:app_commands.Choice[str]=None,duration:app_commands.Range[int,15,360]=None):
+    async def edit(i:discord.Interaction,event_id:int,opponent:app_commands.Range[str,1,100]=None,day:str=None,time:str=None,format:app_commands.Choice[str]=None,duration:app_commands.Range[int,15,360]=None,faction_url:app_commands.Range[str,1,500]=None,notes:app_commands.Range[str,1,500]=None,image:discord.Attachment=None,clear_faction_url:bool=False,clear_notes:bool=False):
         if not await begin(i): return
         async with lock(i.guild_id):
             r = await event(i.guild_id,event_id)
@@ -337,16 +378,25 @@ def register(bot, require_admin, get_channel, run_event):
             old = r["starts_at"].astimezone(ET)
             try:
                 dt = parse_time(day or old.strftime("%Y-%m-%d"),time or old.strftime("%H:%M"))
-                if dt <= datetime.now(timezone.utc): raise ValueError("Choose a future time.")
+                if (day or time) and dt <= datetime.now(timezone.utc): raise ValueError("Choose a future time.")
+                if faction_url and not faction_url.startswith("https://"): raise ValueError("Use an HTTPS faction link.")
+                if faction_url and clear_faction_url or notes and clear_notes: raise ValueError("Choose either a new value or clear, not both.")
+                data = await image_data(image)
                 if await bot.pool.fetchval("SELECT 1 FROM scrim_rest_days WHERE guild_id=$1 AND day=$2",i.guild_id,dt.date()):
                     raise ValueError("Remove the rest day first.")
             except ValueError as exc:
                 await i.followup.send(str(exc),ephemeral=True); return
-            await bot.pool.execute("""UPDATE scrim_events SET opponent=$3,starts_at=$4,format=$5,duration=$6,
-                reminders=CASE WHEN starts_at=$4 THEN reminders ELSE '{}' END,updated_at=now() WHERE guild_id=$1 AND id=$2""",i.guild_id,event_id,opponent or r["opponent"],dt,format.value if format else r["format"],duration or r["duration"])
-            if dt != r["starts_at"]:
-                await bot.pool.execute("DELETE FROM scrim_rsvp WHERE event_id=$1",event_id)
-            await finish(i,f"Scrim #{event_id} updated — {stamp(dt)}.",True)
+            # Keep the event ID and all RSVP rows even when the time changes.
+            async with bot.pool.acquire() as db:
+                async with db.transaction():
+                    await db.execute("""UPDATE scrim_events SET opponent=$3,starts_at=$4,format=$5,duration=$6,
+                        faction_url=$7,notes=$8,reminders=CASE WHEN starts_at=$4 THEN reminders ELSE '{}' END,updated_at=now()
+                        WHERE guild_id=$1 AND id=$2""",i.guild_id,event_id,opponent or r["opponent"],dt,format.value if format else r["format"],duration or r["duration"],
+                        None if clear_faction_url else faction_url or r["faction_url"],None if clear_notes else notes or r["notes"])
+                    if data:
+                        await db.execute("DELETE FROM scrim_images WHERE event_id=$1",event_id)
+                        await db.execute("INSERT INTO scrim_images(event_id,data,extension) VALUES($1,$2,$3)",event_id,*data)
+            await finish(i,f"Scrim #{event_id} updated — {stamp(dt)}. Existing attendance votes preserved.",True)
 
     @group.command(name="cancel",description="Cancel a scrim and remove its opponent card")
     async def cancel(i:discord.Interaction,event_id:int):
