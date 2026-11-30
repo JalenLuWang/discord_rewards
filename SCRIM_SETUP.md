@@ -9,15 +9,15 @@ This feature adds independent scrim tables to the existing PostgreSQL database. 
 5. Run /scrim setup with the channel. Optional calendar_url is a link to a separately managed shared calendar; the bot does not modify that calendar.
 6. Run /scrim add with date YYYY-MM-DD and 24-hour Eastern time, opponent, BO3/BO5, optional duration (default 120 minutes), screenshot and faction URL.
 
-The dashboard shows Monday–Sunday in Eastern time; event timestamps render in each viewer's local time. The same pinned dashboard rolls over each Monday at midnight Eastern (within the maintenance loop interval). Every confirmed matchup has an always-visible card below the pinned overview with images and attendance. Previous-week cards are deleted on rollover, and cancelled or moved-out-of-week cards are removed; database records remain for award deduplication and operational purposes. No match history UI or result tracking.
+The dashboard shows Monday–Sunday in Eastern time; event timestamps render in each viewer's local time. The same pinned dashboard rolls over each Monday at midnight Eastern (within the maintenance loop interval). Every confirmed matchup has an always-visible, chronologically ordered card integrated into the pinned dashboard with images and attendance; larger weeks use ordered continuation messages. Previous-week cards are removed on rollover, surplus continuation messages are deleted, and cancelled or moved-out-of-week cards disappear; database records remain for award deduplication and operational purposes. No match history UI or result tracking.
 
-Use /scrim edit, cancel, image (up to three images of 4 MB each), rest, roster, refresh, calendar and award. The dashboard and RSVP controls are refreshed on startup; changing time clears responses. For points use /scrim award with the actual participating members (including benched) and MVP/SVP winners. Do not also award that match with an unrelated /points scrim event ID; the existing ledger deduplicates identical keys only.
+Use /scrim edit, cancel, image (up to three images of 4 MB each), rest, roster, refresh, calendar and award. The dashboard and RSVP controls are refreshed on startup; editing preserves all existing responses, including when time changes. For points use /scrim award with the actual participating members (including benched) and MVP/SVP winners. Do not also award that match with an unrelated /points scrim event ID; the existing ledger deduplicates identical keys only.
 
 Calendar: subscribe in Google Calendar on desktop via Other calendars > From URL, using the dashboard's .ics URL. Apple/Outlook can subscribe to the same URL. Google refresh timing is outside the bot's control. Individual Google Calendar buttons and /scrim calendar downloads are snapshots, not subscriptions. The feed uses a random bearer token, so anyone with the URL can read upcoming opponent names and times; do not share it outside the team. Images and member lists are excluded.
 
 Smoke tests before production:
 - Start with a fresh test database and verify slash command registration.
-- Add an event, verify dashboard and always-visible image cards, edit time and verify RSVP reset.
+- Add an event, verify dashboard and always-visible image cards, edit time and verify RSVPs are preserved and cards reorder.
 - Restart, confirm dashboard and attendance buttons still work.
 - Subscribe to calendar feed, verify event edits/cancellations change the served ICS.
 - Check reminders at 24h and 1h (best effort while bot online), verifying only Available RSVPs are mentioned.
