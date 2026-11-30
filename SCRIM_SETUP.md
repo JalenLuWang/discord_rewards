@@ -4,14 +4,14 @@ This feature adds independent scrim tables to the existing PostgreSQL database. 
 
 1. Back up production PostgreSQL before deploying.
 2. Create a read-only schedule channel (members can view and use application commands; bot can send messages, embed links, attach files, read history and manage messages to pin).
-3. Optionally create a team reminder role and make it mentionable by the bot.
+3. Allow the bot to mention individual members for RSVP reminders. No reminder role is required.
 4. For live calendar subscriptions, enable a public HTTPS domain for the existing Railway bot service, set SCRIM_PUBLIC_URL to that origin (no trailing path) and ensure PORT matches the domain's target port. The bot uses aiohttp (a discord.py dependency). No Google API credentials needed.
-5. Run /scrim setup with the channel and optional reminder role. Optional calendar_url is a link to a separately managed shared calendar; the bot does not modify that calendar.
+5. Run /scrim setup with the channel. Optional calendar_url is a link to a separately managed shared calendar; the bot does not modify that calendar.
 6. Run /scrim add with date YYYY-MM-DD and 24-hour Eastern time, opponent, BO3/BO5, optional duration (default 120 minutes), screenshot and faction URL.
 
-The dashboard shows Monday–Sunday in Eastern time; event timestamps render in each viewer's local time. Cards are removed from the channel on weekly rollover or cancellation; database records remain for award deduplication and operational purposes. No match history UI or result tracking.
+The dashboard shows Monday–Sunday in Eastern time; event timestamps render in each viewer's local time. The same pinned dashboard rolls over each Monday at midnight Eastern (within the maintenance loop interval). Select a matchup to expand its images and attendance in the same message; collapse to hide the details. Selection is shared by everyone. Old selections clear on weekly rollover or cancellation; database records remain for award deduplication and operational purposes. No match history UI or result tracking.
 
-Use /scrim edit, cancel, image (up to three images of 4 MB each), rest, roster, refresh, calendar and award. RSVP buttons are persistent; changing time clears responses. For points use /scrim award with the actual participating members (including benched) and MVP/SVP winners. Do not also award that match with an unrelated /points scrim event ID; the existing ledger deduplicates identical keys only.
+Use /scrim edit, cancel, image (up to three images of 4 MB each), rest, roster, refresh, calendar and award. The dashboard and RSVP controls are refreshed on startup; changing time clears responses. For points use /scrim award with the actual participating members (including benched) and MVP/SVP winners. Do not also award that match with an unrelated /points scrim event ID; the existing ledger deduplicates identical keys only.
 
 Calendar: subscribe in Google Calendar on desktop via Other calendars > From URL, using the dashboard's .ics URL. Apple/Outlook can subscribe to the same URL. Google refresh timing is outside the bot's control. Individual Google Calendar buttons and /scrim calendar downloads are snapshots, not subscriptions. The feed uses a random bearer token, so anyone with the URL can read upcoming opponent names and times; do not share it outside the team. Images and member lists are excluded.
 
@@ -20,6 +20,6 @@ Smoke tests before production:
 - Add an event, verify dashboard and image card, edit time and verify RSVP reset.
 - Restart, confirm dashboard and attendance buttons still work.
 - Subscribe to calendar feed, verify event edits/cancellations change the served ICS.
-- Check reminders at 24h, 1h and 15m (best effort while bot online).
+- Check reminders at 24h and 1h (best effort while bot online), verifying only Available RSVPs are mentioned.
 - Award an elapsed test scrim twice and verify the second attempt does not change balances.
 - Confirm existing points commands and leaderboard still function.
