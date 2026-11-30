@@ -97,7 +97,7 @@ class PointsBot(commands.Bot):
         log.info("Registered %s slash commands", len(synced))
 
     async def close(self):
-        stop_scrims()
+        await stop_scrims()
         if self.pool:
             await self.pool.close()
         await super().close()
