@@ -11,7 +11,7 @@ The bot maintains **one shared, pinned dashboard** in `#scrim-schedule`. It disp
 
 ### Always-visible matchup cards
 
-Every matchup is named **KillSwitch vs. [Opponent]**. No team logos are required. Every confirmed matchup this week has its own always-visible card below the pinned weekly overview:
+Every matchup is named **KillSwitch vs. [Opponent]**. No team logos are required. Every confirmed matchup this week has an always-visible card integrated below the weekly overview, in chronological order:
 
 - Date, local start time, BO3/BO5 and expected duration.
 - Up to three uploaded PNG, JPG or WebP opponent screenshots (4 MB each).
@@ -19,7 +19,7 @@ Every matchup is named **KillSwitch vs. [Opponent]**. No team logos are required
 - Starting six and substitutes, when assigned.
 - Individual Google Calendar event link and optional opponent faction link.
 
-No dropdown or collapse control is required. The bot updates existing cards as details and RSVPs change. Previous-week cards are automatically deleted from Discord at weekly rollover, and cancelled or rescheduled-out-of-week cards are removed. The pinned overview is refreshed in place. Attendance closes at the scheduled start; changing a match's start time clears existing RSVPs. There is no match history interface or result tracking.
+No dropdown is required. Discord Components V2 integrates the overview, cards, screenshots and per-match buttons into one message whenever its limits permit; larger schedules use ordered continuation messages. Editing or inserting a scrim automatically re-sorts the cards. At weekly rollover the pinned message is replaced in place and surplus continuation messages are deleted. Cancelled or moved-out-of-week scrims disappear from the dashboard. Attendance closes at the scheduled start. Editing a match preserves all existing RSVPs, even if the date, time or opponent changes. Changing the start time resets reminder timing only; players can still change their own votes. There is no match history interface or result tracking.
 
 ### Scheduling commands
 
@@ -27,7 +27,7 @@ No dropdown or collapse control is required. The bot updates existing cards as d
 | --- | --- | --- |
 | `/scrim setup` | Select the schedule channel and optional shared calendar link | Manage Server |
 | `/scrim add` | Create a scrim with opponent, date, time, format and optional screenshot | Manage Server |
-| `/scrim edit` | Edit opponent, date, time, format or duration by event ID | Manage Server |
+| `/scrim edit` | Edit opponent, date, time, format, duration, faction URL, notes or replace image by event ID; preserve votes | Manage Server |
 | `/scrim cancel` | Cancel a scrim by event ID | Manage Server |
 | `/scrim image` | Add or replace opponent screenshots | Manage Server |
 | `/scrim rest` | Mark or unmark a rest day | Manage Server |
@@ -46,9 +46,13 @@ No dropdown or collapse control is required. The bot updates existing cards as d
 
 Dates use YYYY-MM-DD, and times use 24-hour Eastern time (including daylight saving). Duration defaults to 120 minutes. Discord timestamps display in each member's local time zone. Use the actual event ID displayed on the dashboard, not necessarily the example ID.
 
+### Edit match details without resetting votes
+
+Use `/scrim edit event_id:1` and supply only fields you want to change: `opponent`, `day`, `time`, `format`, `duration`, `faction_url`, `notes`, or `image` (replaces existing screenshots). Use `clear_faction_url` or `clear_notes` to remove those values. Existing `/scrim image` and `/scrim roster` commands remain available. All edits keep the same event ID and RSVP rows; players should review any changed start time and update their votes if needed.
+
 ### Reminders and schedule changes
 
-The bot checks for reminders **24 hours and 1 hour** before each confirmed scrim. Only members who have selected **Available** at that time are tagged; Tentative, Unavailable and non-responding members are not tagged. No 15-minute reminder or reminder role is required. Reminders are best effort while the bot is online; missed reminder windows are not replayed. Adding, editing or cancelling scrims also posts a schedule change notification.
+The bot checks for reminders **24 hours and 1 hour** before each confirmed scrim. Only members who have selected **Available** at that time are tagged; Tentative, Unavailable and non-responding members are not tagged. No 15-minute reminder or reminder role is required. Reminders are best effort while the bot is online; missed reminder windows are not replayed. Adding, editing or cancelling scrims posts a notification only in the existing points log channel.
 
 ### Calendar subscription
 
