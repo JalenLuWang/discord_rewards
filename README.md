@@ -1,8 +1,68 @@
-# Marvel Rivals Rewards Bot — $10 Cash Minimum, 20-Point Skins
+# KillSwitch — Marvel Rivals Rewards & Scrim Schedule Bot
 
-This is the latest complete bot project, ready for your existing **Railway + PostgreSQL** deployment. It incorporates the previous bulk award, scrim/MRC/tournament, tie-handling, removal, redemption approval, transaction log, and auto-updating leaderboard features.
+A Discord bot for KillSwitch's competitive team, using **Railway + PostgreSQL**. It combines a live scrim schedule, opponent scouting, attendance and calendar subscriptions with the existing points ledger, redemption approvals and auto-updating leaderboard.
 
-## Updated reward policy
+- **Scheduling:** `/scrim` — weekly dashboard, opponent images, attendance, rosters, reminders and calendars.
+- **Rewards:** `/points` — participation and performance awards, balances, cash and skin redemptions.
+
+## KillSwitch scrim schedule
+
+The bot maintains **one shared, pinned dashboard** in `#scrim-schedule`. It displays Monday–Sunday, with confirmed scrims, rest days and pending dates. The same message updates automatically when admins make changes and rolls over on Monday at midnight Eastern time (checked once per minute while online, or on startup after downtime). Future-week scrims can be entered ahead of time.
+
+### Shared matchup dropdown
+
+Every matchup is named **KillSwitch vs. [Opponent]**. No team logos are required. Choose a confirmed matchup from the dropdown to expand its details within the same dashboard message:
+
+- Date, local start time, BO3/BO5 and expected duration.
+- Up to three uploaded PNG, JPG or WebP opponent screenshots (4 MB each).
+- Available, Tentative and Unavailable attendance responses.
+- Starting six and substitutes, when assigned.
+- Individual Google Calendar event link and optional opponent faction link.
+
+Select **Collapse matchup details** to return to the compact schedule. The selection is shared across the team, not private to the person who clicked. Attendance closes at the scheduled start; changing a match's start time clears existing RSVPs. There is no match history interface or result tracking.
+
+### Scheduling commands
+
+| Command | Purpose | Access |
+| --- | --- | --- |
+| `/scrim setup` | Select the schedule channel and optional shared calendar link | Manage Server |
+| `/scrim add` | Create a scrim with opponent, date, time, format and optional screenshot | Manage Server |
+| `/scrim edit` | Edit opponent, date, time, format or duration by event ID | Manage Server |
+| `/scrim cancel` | Cancel a scrim by event ID | Manage Server |
+| `/scrim image` | Add or replace opponent screenshots | Manage Server |
+| `/scrim rest` | Mark or unmark a rest day | Manage Server |
+| `/scrim roster` | Assign starting six and substitutes | Manage Server |
+| `/scrim refresh` | Refresh the pinned dashboard | Manage Server |
+| `/scrim calendar` | Download upcoming scrims as an .ics file | Members |
+| `/scrim award` | Award participation and MVP/SVP points for an elapsed scrim | Manage Server |
+
+**Examples** (enter options through Discord's slash command interface):
+
+- `/scrim setup channel:#scrim-schedule`
+- `/scrim add opponent:ISOTOPE-8 day:2026-12-06 time:20:00 format:BO5`
+- `/scrim image event_id:1 attachment:<upload>`
+- `/scrim rest day:2026-12-01 enabled:True`
+- `/scrim edit event_id:1 time:21:00`
+
+Dates use YYYY-MM-DD, and times use 24-hour Eastern time (including daylight saving). Duration defaults to 120 minutes. Discord timestamps display in each member's local time zone. Use the actual event ID displayed on the dashboard, not necessarily the example ID.
+
+### Reminders and schedule changes
+
+The bot checks for reminders **24 hours and 1 hour** before each confirmed scrim. Only members who have selected **Available** at that time are tagged; Tentative, Unavailable and non-responding members are not tagged. No 15-minute reminder or reminder role is required. Reminders are best effort while the bot is online; missed reminder windows are not replayed. Adding, editing or cancelling scrims also posts a schedule change notification.
+
+### Calendar subscription
+
+Enable a public HTTPS domain on the Railway bot service and configure `SCRIM_PUBLIC_URL` and `PORT` as described below. Members can then subscribe to the dashboard's live .ics feed using Google Calendar (desktop: Other calendars > From URL), Apple Calendar or Outlook. The feed automatically reflects upcoming scrim changes; calendar clients control refresh timing. The subscription URL stays the same across weeks.
+
+Individual Google Calendar event links and `/scrim calendar` downloads are snapshots and do not automatically update. No Google API credentials are required. The optional `calendar_url` in setup links to an external shared calendar but does not synchronize it.
+
+### Rewards integration
+
+After a scrim's scheduled end, use `/scrim award` with the event ID, actual participants (including benched players) and MVP/SVP winner(s). Attendance responses alone never award points. The existing ledger prevents repeat awards with the same event key; do not also award the same match through `/points scrim` using a different ID.
+
+For detailed configuration and smoke tests, see [SCRIM_SETUP.md](SCRIM_SETUP.md).
+
+## Reward policy
 
 > **1 point = $1.** Cash withdrawals become available once you've earned at least **10 points ($10)**. You may then request **any whole-dollar amount of $10 or more**, up to your available points balance. Cash withdrawals do not have to be in multiples of $10. For example, **11 points = $11**, **17 points = $17**, and **25 points = $25**.
 > **Skins cost 20 points each**. Each skin retains the existing **up to $20** in-game purchase value limit. Every reward request needs admin approval. Cash is paid by the admins through Zelle, Venmo, or PayPal; skins are sent in-game. The bot does not automatically deliver rewards.
@@ -20,7 +80,7 @@ The *minimum* of 10 points applies to each cash redemption request; requesting l
 | 25 | $10–$25 | Up to 1 skin |
 | 50 | $10–$50 | Up to 2 skins |
 
-## Updated `/points redeem` command
+## `/points redeem` command
 
 - `/points redeem reward:Cash points:17` requests **$17 cash** at a cost of 17 points.
 - `/points redeem reward:Cash` defaults to **$10 cash** at a cost of 10 points.
@@ -55,29 +115,29 @@ Participation and performance awards stack. When players tie, their occupied per
 
 Administrative commands use the **Manage Server** Discord permission in this code; this does not require the full Administrator permission. The bot does not automatically read Marvel Rivals matches: admins submit event results.
 
-## Deploy this update to GitHub + Railway
+## Deploy to Railway
 
-1. **Back up your PostgreSQL database.** Do not delete your database, create a new one, or run any SQL migrations to change point prices.
-2. Extract the ZIP and open the folder `mrc-discord-points-bot`.
-3. In your GitHub repository, replace existing root-level `bot.py`, `points_core.py`, `README.md`, and the `tests/test_core.py` file with these updated versions. You can upload the entire folder's contents; **do not upload a nested folder**, your `.env`, or secrets.
-4. Commit to the branch used by your existing Railway bot service. Railway should detect the commit and redeploy automatically.
-5. In the Railway bot service logs, verify that the app starts successfully and synchronizes Discord slash commands.
-6. In your Discord server, run `/points refresh` to immediately update the pinned leaderboard's rewards wording. Subsequent point adjustments should automatically refresh it.
-7. Test `/points redeem` with a member balance of 10 or more points (e.g. 13), requesting Cash 13 or Skin quantity 1 only once the account has at least 20 points. Use `/points requests` to inspect the pending request; then approve or deny the test as appropriate. Avoid sending real payouts during testing.
+1. **Back up the existing PostgreSQL database.** Do not delete or recreate it. Scheduling tables are created automatically and independently of the rewards ledger.
+2. Deploy the repository's `main` branch using the existing Railway service. If automatic deployments are enabled, Railway should deploy new commits automatically.
+3. Check deployment logs for successful startup and Discord slash command synchronization.
+4. Create a read-only `#scrim-schedule` channel. Members need View Channel and Use Application Commands; the bot needs Send Messages, Embed Links, Attach Files, Read Message History and Manage Messages (for pinning), as well as access to the channel.
+5. Run `/scrim setup channel:#scrim-schedule` and add your first scrim.
+6. For live calendar subscriptions, enable a Railway public HTTPS domain and configure the optional variables below; redeploy and run `/scrim refresh`.
+7. Verify the dashboard, dropdown, images, attendance, reminders and existing points commands before relying on them in production.
 
-Existing Railway variables **remain unchanged**:
-
-| Variable | Source |
+| Variable | Purpose |
 | --- | --- |
-| `DISCORD_TOKEN` | Discord Developer Portal (secret; never commit) |
-| `DATABASE_URL` | Reference to PostgreSQL in the same Railway project and environment (`${{Postgres.DATABASE_URL}}`, service name may differ) |
-| `DISCORD_GUILD_ID` | Numeric Discord server ID |
+| `DISCORD_TOKEN` | Discord Developer Portal bot token (secret) |
+| `DATABASE_URL` | Existing Railway PostgreSQL connection reference |
+| `DISCORD_GUILD_ID` | Discord server ID for guild-specific command registration; optional |
+| `SCRIM_PUBLIC_URL` | Optional public HTTPS origin for live calendar feeds, without a trailing path |
+| `PORT` | HTTP listening port matching Railway's public domain target port; required with the calendar origin |
 
-The Railway start command remains `python bot.py`. This is a background Discord bot process, not a web service; it doesn't need a publicly exposed domain. Run one replica to avoid redundant command sync and race conditions.
+The Railway start command remains `python bot.py`. Run one replica. A public domain is only needed for live calendar subscriptions; Discord commands and downloadable calendars work without it. The bot starts its calendar HTTP server when both calendar environment variables are present.
 
 ## Setup for a new Discord server (optional)
 
-1. Create an app in https://discord.com/developers/applications, enable Guild Install, and configure `bot` and `applications.commands` OAuth scopes. Install it in your server with View Channels, Send Messages, Embed Links, Read Message History, and Manage Messages (for pinning) permissions in its channels.
+1. Create an app in https://discord.com/developers/applications, enable Guild Install, and configure `bot` and `applications.commands` OAuth scopes. Install it in your server with View Channels, Send Messages, Embed Links, Read Message History, Attach Files, and Manage Messages (for pinning) permissions in its channels.
 2. Create log, leaderboard and redemption approval channels. For example: `#points-log`, `#faction-rewards-tracker`, `#points-redemptions`.
 3. Run `/points setup` and select all three channels. The bot publishes the pinned leaderboard embed, then updates it after point changes.
 4. `#points-log` entries record each member, reason, actor, change, resulting balance and timestamp. PostgreSQL remains the source of truth even if a Discord message fails.
@@ -86,11 +146,10 @@ The Railway start command remains `python bot.py`. This is a background Discord 
 
 ```bash
 python -m pip install -r requirements.txt
-python -m unittest discover -s tests -v
-python -m py_compile bot.py points_core.py
+python -m py_compile bot.py points_core.py scrim_schedule.py
 ```
 
-The pure-function tests do not require Discord or PostgreSQL. Live Railway deployment and Discord command registration must still be checked after uploading the project.
+Compilation checks syntax only. Use a separate test Discord guild and PostgreSQL database for the integration smoke tests in [SCRIM_SETUP.md](SCRIM_SETUP.md). Live deployment and command registration must still be verified.
 
 ## Security and data retention
 
@@ -100,3 +159,5 @@ The pure-function tests do not require Discord or PostgreSQL. Live Railway deplo
 - Removed members cannot request rewards until restored.
 - Protect the `Manage Server` permission because it currently authorizes awarding, deducting, approving, and player removal actions.
 - Keep a database backup for accounting and dispute resolution.
+- Calendar subscription URLs contain a random bearer token. Anyone with the URL can read upcoming opponent names and times; share only with the team. The feed excludes opponent images and member lists.
+- Scheduling records, RSVP data and images remain in PostgreSQL for operational purposes and award deduplication even though there is no match history interface.
