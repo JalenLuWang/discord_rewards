@@ -4,7 +4,7 @@ This feature adds independent scrim tables to the existing PostgreSQL database. 
 
 1. Back up production PostgreSQL before deploying.
 2. Create a read-only schedule channel (members can view and use application commands; bot can send messages, embed links, attach files, read history and manage messages to pin).
-3. Allow the bot to mention individual members for RSVP reminders. No reminder role is required.
+3. Allow the bot to Mention @everyone, @here, and All Roles in the schedule channel for the 11 AM match-day announcement. No reminder role is required.
 4. For live calendar subscriptions, enable a public HTTPS domain for the existing Railway bot service, set SCRIM_PUBLIC_URL to that origin (no trailing path) and ensure PORT matches the domain's target port. The bot uses aiohttp (a discord.py dependency). No Google API credentials needed.
 5. Run /scrim setup with the channel. Optional calendar_url is a link to a separately managed shared calendar; the bot does not modify that calendar.
 6. Run /scrim add with date YYYY-MM-DD and 24-hour Eastern time, opponent, BO3/BO5, optional duration (default 120 minutes), screenshot and faction URL.
@@ -20,6 +20,8 @@ Smoke tests before production:
 - Add an event, verify dashboard and always-visible image cards, edit time and verify RSVPs are preserved and cards reorder.
 - Restart, confirm dashboard and attendance buttons still work.
 - Subscribe to calendar feed, verify event edits/cancellations change the served ICS.
-- Check reminders at 24h and 1h (best effort while bot online), verifying only Available RSVPs are mentioned.
+- Check the 11 AM Eastern @everyone announcement and 15-minute RSVP-only reminder (all RSVP statuses), and verify both are deleted at scrim start or after cancellation/rescheduling, including after restarting the bot.
 - Award an elapsed test scrim twice and verify the second attempt does not change balances.
 - Confirm existing points commands and leaderboard still function.
+
+Reminders run once per minute: 11 AM Eastern match-day announcements (catch-up if more than 15 minutes remain), followed by a 15-minute reminder to all respondents. Both are removed at the scheduled start. No 24-hour or 1-hour reminders remain.
