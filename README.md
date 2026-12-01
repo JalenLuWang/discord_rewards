@@ -52,7 +52,11 @@ Use `/scrim edit event_id:1` and supply only fields you want to change: `opponen
 
 ### Reminders and schedule changes
 
-The bot checks for reminders **24 hours and 1 hour** before each confirmed scrim. Only members who have selected **Available** at that time are tagged; Tentative, Unavailable and non-responding members are not tagged. No 15-minute reminder or reminder role is required. Reminders are best effort while the bot is online; missed reminder windows are not replayed. Adding, editing or cancelling scrims posts a notification only in the existing points log channel.
+- At 11 AM Eastern (America/New_York, including daylight saving time), each confirmed scrim later that day receives an @everyone announcement in the schedule channel with opponent, start time, format and duration. Late additions or downtime can trigger a catch-up announcement if more than 15 minutes remain.
+- 15 minutes before each scrim, the bot tags everyone who submitted an RSVP, including Available, Tentative and Unavailable. If nobody responded, no final reminder is sent.
+- Both reminder messages are automatically deleted at the scheduled start, or on cancellation/rescheduling. Message IDs are persisted so cleanup resumes after restarts. The minute-based maintenance loop may run slightly after the target time.
+- The bot needs permission to mention @everyone in the schedule channel. Previous 24-hour and 1-hour reminders are disabled.
+- Edits preserve votes. A changed start time creates a new reminder schedule. Administrative confirmations, edits and cancellations go only to the existing points log channel.
 
 ### Calendar subscription
 
