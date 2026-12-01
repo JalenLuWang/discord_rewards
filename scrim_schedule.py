@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS scrim_dashboard_pages (
  guild_id BIGINT NOT NULL, page INTEGER NOT NULL, channel_id BIGINT NOT NULL,
  message_id BIGINT NOT NULL, PRIMARY KEY(guild_id,page)
 );
+CREATE TABLE IF NOT EXISTS scrim_reminder_posts (
+ event_id BIGINT NOT NULL REFERENCES scrim_events(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL, scheduled_start TIMESTAMPTZ NOT NULL,
+ batch INTEGER NOT NULL, channel_id BIGINT NOT NULL, message_id BIGINT,
+ removed BOOLEAN NOT NULL DEFAULT FALSE,
+ PRIMARY KEY(event_id,kind,scheduled_start,batch)
+);
 CREATE TABLE IF NOT EXISTS scrim_rest_days (
  guild_id BIGINT NOT NULL, day DATE NOT NULL, PRIMARY KEY(guild_id,day)
 );
@@ -307,6 +314,7 @@ def register(bot, require_admin, get_channel, run_event):
     async def finish(interaction, message, alert=False):
         try:
             await refresh(interaction.guild)
+            await cleanup_reminders(interaction.guild,datetime.now(timezone.utc))
             if alert:
                 # Reuse the existing points log; never post administrative updates
                 # in the schedule channel or mention the team for these updates.
@@ -465,6 +473,62 @@ def register(bot, require_admin, get_channel, run_event):
             await i.response.send_message("Only elapsed confirmed scrims can be awarded.",ephemeral=True); return
         await run_event(i,f"schedule-{event_id}",members,first,"",f"vs. {r['opponent']}","scrim")
 
+    async def cleanup_reminders(guild,now):
+        # Persist message IDs so cleanup also works after a bot restart.
+        posts = await bot.pool.fetch("""SELECT p.* FROM scrim_reminder_posts p
+            JOIN scrim_events e ON e.id=p.event_id
+            WHERE e.guild_id=$1 AND NOT p.removed AND
+            (e.status<>'confirmed' OR e.starts_at<=$2 OR e.starts_at<>p.scheduled_start)""",guild.id,now)
+        for post in posts:
+            if post["message_id"]:
+                try:
+                    channel = guild.get_channel(post["channel_id"])
+                    if channel is None:
+                        channel = await guild.fetch_channel(post["channel_id"])
+                    await channel.get_partial_message(post["message_id"]).delete()
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException:
+                    log.exception("Could not delete scrim reminder; will retry")
+                    continue
+            await bot.pool.execute("""UPDATE scrim_reminder_posts SET removed=TRUE
+                WHERE event_id=$1 AND kind=$2 AND scheduled_start=$3 AND batch=$4""",
+                post["event_id"],post["kind"],post["scheduled_start"],post["batch"])
+
+    async def send_reminder(guild,channel,row,kind):
+        start = row["starts_at"]
+        eid = row["id"]
+        # A completed marker prevents repeated pings, including after restarts.
+        if await bot.pool.fetchval("""SELECT 1 FROM scrim_reminder_posts
+            WHERE event_id=$1 AND kind=$2 AND scheduled_start=$3 AND batch=-1""",eid,kind,start):
+            return
+        details = (f"**KillSwitch vs. {clean(row['opponent'])}**\n"
+                   f"**Start:** {stamp(start)} ({stamp(start,'R')})\n"
+                   f"**Format:** {row['format']} • {row['duration']} minutes")
+        if kind=="morning":
+            batches = [("@everyone 📅 **Scrim today!**\n"+details+"\nPlease RSVP on the weekly schedule.",discord.AllowedMentions(everyone=True,users=False,roles=False))]
+        else:
+            # All players who submitted an RSVP, including tentative and unavailable.
+            voters = await bot.pool.fetch("SELECT user_id FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",eid)
+            ids = [v["user_id"] for v in voters]
+            batches = []
+            for offset in range(0,len(ids),50):
+                batch = ids[offset:offset+50]
+                mentions = " ".join(f"<@{uid}>" for uid in batch)
+                batches.append((mentions+"\n⏰ **Scrim starting shortly!**\n"+details,
+                    discord.AllowedMentions(users=[discord.Object(id=uid) for uid in batch],everyone=False,roles=False)))
+        for index,(content,allowed) in enumerate(batches):
+            if datetime.now(timezone.utc)>=start:
+                break
+            if await bot.pool.fetchval("""SELECT 1 FROM scrim_reminder_posts
+                WHERE event_id=$1 AND kind=$2 AND scheduled_start=$3 AND batch=$4""",eid,kind,start,index):
+                continue
+            msg = await channel.send(content,allowed_mentions=allowed)
+            await bot.pool.execute("""INSERT INTO scrim_reminder_posts(event_id,kind,scheduled_start,batch,channel_id,message_id)
+                VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING""",eid,kind,start,index,channel.id,msg.id)
+        await bot.pool.execute("""INSERT INTO scrim_reminder_posts(event_id,kind,scheduled_start,batch,channel_id,removed)
+            VALUES($1,$2,$3,-1,$4,TRUE) ON CONFLICT DO NOTHING""",eid,kind,start,channel.id)
+
     last_week={}
     @tasks.loop(minutes=1)
     async def tick():
@@ -473,26 +537,26 @@ def register(bot, require_admin, get_channel, run_event):
                 async with lock(guild.id):
                     cfg=await settings(guild.id)
                     if not cfg: continue
-                    current=week_bounds(datetime.now(timezone.utc))[0].date()
+                    now=datetime.now(timezone.utc)
+                    await cleanup_reminders(guild,now)
+                    current=week_bounds(now)[0].date()
                     if last_week.get(guild.id)!=current:
                         await refresh(guild)
                         last_week[guild.id]=current
                     channel=await get_channel(guild,cfg["channel_id"])
                     if not channel: continue
+                    local=now.astimezone(ET)
+                    tomorrow=datetime.combine(local.date()+timedelta(days=1),datetime.min.time(),ET)
+                    horizon=max(tomorrow,now+timedelta(minutes=15))
                     upcoming=await bot.pool.fetch("""SELECT * FROM scrim_events WHERE guild_id=$1 AND status='confirmed'
-                        AND starts_at>now() AND starts_at<=now()+interval '24 hours'""",guild.id)
+                        AND starts_at>$2 AND starts_at<=$3 ORDER BY starts_at,id""",guild.id,now,horizon)
                     for r in upcoming:
-                        minutes=(r["starts_at"]-datetime.now(timezone.utc)).total_seconds()/60
-                        for threshold in (60,1440):
-                            if threshold not in r["reminders"] and threshold-2 < minutes <= threshold:
-                                available = await bot.pool.fetch("SELECT user_id FROM scrim_rsvp WHERE event_id=$1 AND answer='yes' ORDER BY user_id",r["id"])
-                                ids = [a["user_id"] for a in available]
-                                for offset in range(0,len(ids),50):
-                                    batch = ids[offset:offset+50]
-                                    mentions = " ".join(f"<@{uid}>" for uid in batch)
-                                    await channel.send(mentions+f" ⏰ KillSwitch vs. {clean(r['opponent'])} starts {stamp(r['starts_at'],'R')} ({stamp(r['starts_at'],'t')}).",allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=uid) for uid in batch],roles=False,everyone=False))
-                                await bot.pool.execute("UPDATE scrim_events SET reminders=array_append(reminders,$2) WHERE id=$1",r["id"],threshold)
-                                break
+                        start=r["starts_at"]
+                        minutes=(start-now).total_seconds()/60
+                        if start.astimezone(ET).date()==local.date() and local.hour>=11 and minutes>15:
+                            await send_reminder(guild,channel,r,"morning")
+                        if 0<minutes<=15:
+                            await send_reminder(guild,channel,r,"final")
             except Exception:
                 log.exception("Scrim maintenance failed for guild %s",guild.id)
 
