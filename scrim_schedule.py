@@ -74,10 +74,34 @@ def week_bounds(now):
 def stamp(dt, style="f"):
     return f"<t:{int(dt.timestamp())}:{style}>"
 
+def event_title(row):
+    """Plain event name shared by the dashboard, reminders, and calendars."""
+    name = row["opponent"].strip()
+    if row["format"] == "MRC":
+        return "MRC"
+    if row["format"] == "Coaching":
+        if not name or name.casefold() in {"tbd", "coaching"}:
+            return "Coaching"
+        if name.casefold().startswith("coaching "):
+            return name
+        return "Coaching with " + name
+    return "KillSwitch vs. " + name
+
+def event_kind(row):
+    return {"MRC": "MRC", "Coaching": "Coaching"}.get(row["format"], "Scrim")
+
+def reminder_text(row, kind):
+    details = (f"**{clean(event_title(row))}**\n"
+               f"**Start:** {stamp(row['starts_at'])} ({stamp(row['starts_at'],'R')})\n"
+               f"**Format:** {row['format']} • {row['duration']} minutes")
+    if kind == "morning":
+        return f"@everyone 📅 **{event_kind(row)} today!**\n" + details + "\nPlease RSVP on the weekly schedule."
+    return f"⏰ **{event_kind(row)} starting shortly!**\n" + details
+
 def google_link(row):
     fmt = lambda dt: dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return "https://calendar.google.com/calendar/render?" + urlencode({
-        "action":"TEMPLATE", "text":"KillSwitch vs. " + row["opponent"],
+        "action":"TEMPLATE", "text":event_title(row),
         "dates":fmt(row["starts_at"]) + "/" + fmt(row["starts_at"] + timedelta(minutes=row["duration"])),
         "details":row["format"], "ctz":"America/New_York"})
 
@@ -91,7 +115,7 @@ def ics(rows):
         lines += ["BEGIN:VEVENT",f"UID:scrim-{r['guild_id']}-{r['id']}@discord-rewards",
                   "DTSTAMP:"+fmt(r["updated_at"]), "DTSTART:"+fmt(r["starts_at"]),
                   "DTEND:"+fmt(r["starts_at"]+timedelta(minutes=r["duration"])),
-                  "SUMMARY:"+esc("KillSwitch vs. "+r["opponent"]), "DESCRIPTION:"+esc(r["format"]),
+                  "SUMMARY:"+esc(event_title(r)), "DESCRIPTION:"+esc(r["format"]),
                   "END:VEVENT"]
     lines += ["END:VCALENDAR"]
     folded = []
@@ -142,7 +166,7 @@ def register(bot, require_admin, get_channel, run_event):
 
     async def match_content(row,now):
         eid = row["id"]
-        lines = [f"## KillSwitch vs. {clean(row['opponent'])}",
+        lines = [f"## {clean(event_title(row))}",
                  f"**{stamp(row['starts_at'])}** • {row['format']}",
                  f"{stamp(row['starts_at'],'R')} • {row['duration']} min"]
         responses = await bot.pool.fetch("SELECT user_id,answer FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",eid)
@@ -197,7 +221,7 @@ def register(bot, require_admin, get_channel, run_event):
         for i in range(7):
             day = (start+timedelta(days=i)).date()
             matches = [r for r in rows if r["starts_at"].astimezone(ET).date()==day]
-            matches_text = [f"🟢 **KillSwitch vs. {clean(r['opponent'])}** • {stamp(r['starts_at'],'t')} • {r['format']} · #{r['id']}" for r in matches]
+            matches_text = [f"🟢 **{clean(event_title(r))}** • {stamp(r['starts_at'],'t')} • {r['format']} · #{r['id']}" for r in matches]
             value = "\n".join(matches_text) if matches_text else ("🌙 Rest day" if day in rest else ("— No scrim" if day < now.astimezone(ET).date() else "🟡 Scrim Scheduling in Progress"))
             lines.append(f"**{day.strftime('%A • %b %d')}**\n{value}")
         lines.append("-# Live schedule • /scrim calendar to download upcoming events")
@@ -346,7 +370,7 @@ def register(bot, require_admin, get_channel, run_event):
                         await i.followup.send("Remove the rest day first.",ephemeral=True); return
                     eid = await db.fetchval("INSERT INTO scrim_events(guild_id,opponent,starts_at,duration,format,faction_url,notes) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",i.guild_id,opponent,dt,duration,format.value,faction_url,notes)
                     if data: await db.execute("INSERT INTO scrim_images(event_id,data,extension) VALUES($1,$2,$3)",eid,*data)
-            await finish(i,f"Scrim #{eid} confirmed vs. {clean(opponent)} — {stamp(dt)}.",True)
+            await finish(i,f"{event_kind({'format': format.value})} #{eid} confirmed: {clean(event_title({'format': format.value, 'opponent': opponent}))} — {stamp(dt)}.",True)
 
     @group.command(name="edit",description="Edit scrim details without resetting attendance votes")
     @app_commands.describe(image="Replace existing scouting screenshots with this image",notes="Optional match details or instructions")
@@ -476,11 +500,8 @@ def register(bot, require_admin, get_channel, run_event):
         if await bot.pool.fetchval("""SELECT 1 FROM scrim_reminder_posts
             WHERE event_id=$1 AND kind=$2 AND scheduled_start=$3 AND batch=-1""",eid,kind,start):
             return
-        details = (f"**KillSwitch vs. {clean(row['opponent'])}**\n"
-                   f"**Start:** {stamp(start)} ({stamp(start,'R')})\n"
-                   f"**Format:** {row['format']} • {row['duration']} minutes")
         if kind=="morning":
-            batches = [("@everyone 📅 **Scrim today!**\n"+details+"\nPlease RSVP on the weekly schedule.",discord.AllowedMentions(everyone=True,users=False,roles=False))]
+            batches = [(reminder_text(row,kind),discord.AllowedMentions(everyone=True,users=False,roles=False))]
         else:
             # All players who submitted an RSVP, including tentative and unavailable.
             voters = await bot.pool.fetch("SELECT user_id FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",eid)
@@ -489,7 +510,7 @@ def register(bot, require_admin, get_channel, run_event):
             for offset in range(0,len(ids),50):
                 batch = ids[offset:offset+50]
                 mentions = " ".join(f"<@{uid}>" for uid in batch)
-                batches.append((mentions+"\n⏰ **Scrim starting shortly!**\n"+details,
+                batches.append((mentions+"\n"+reminder_text(row,kind),
                     discord.AllowedMentions(users=[discord.Object(id=uid) for uid in batch],everyone=False,roles=False)))
         for index,(content,allowed) in enumerate(batches):
             if datetime.now(timezone.utc)>=start:
