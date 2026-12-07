@@ -1,0 +1,58 @@
+"""Route RSVP interactions independently of the dashboard's in-memory view."""
+import logging
+from datetime import datetime, timezone
+
+import discord
+
+log = logging.getLogger(__name__)
+
+
+def attendance_row(row):
+    # No per-view callbacks: the bot-level listener is the sole RSVP handler.
+    return discord.ui.ActionRow(*[
+        discord.ui.Button(label=label, style=style, custom_id=f"scrim:{row['id']}:{answer}")
+        for label, answer, style in (
+            ("Available", "yes", discord.ButtonStyle.success),
+            ("Tentative", "maybe", discord.ButtonStyle.secondary),
+            ("Unavailable", "no", discord.ButtonStyle.danger),
+        )
+    ])
+
+
+def register_rsvp_handler(bot, lock, event, refresh):
+    async def handle_rsvp(interaction):
+        if interaction.type != discord.InteractionType.component:
+            return
+        data = interaction.data or {}
+        if data.get("component_type") != discord.ComponentType.button.value:
+            return
+        custom_id = data.get("custom_id", "")
+        parts = custom_id.split(":") if isinstance(custom_id, str) else []
+        if (len(parts) != 3 or parts[0] != "scrim" or not parts[1].isascii()
+                or not parts[1].isdigit() or len(parts[1]) > 19 or parts[2] not in {"yes", "maybe", "no"}):
+            return
+        eid, answer = int(parts[1]), parts[2]
+        if not 0 < eid <= 2**63 - 1 or interaction.guild_id is None or interaction.guild is None:
+            return
+        # Acknowledge immediately, before the lock, SQL or message uploads.
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        saved = False
+        try:
+            async with lock(interaction.guild_id):
+                current = await event(interaction.guild_id, eid)
+                if not current or current["status"] != "confirmed" or current["starts_at"] <= datetime.now(timezone.utc):
+                    await interaction.followup.send("Attendance is closed.", ephemeral=True)
+                    return
+                await bot.pool.execute("""INSERT INTO scrim_rsvp VALUES($1,$2,$3)
+                    ON CONFLICT(event_id,user_id) DO UPDATE SET answer=$3""", eid, interaction.user.id, answer)
+                saved = True
+                await refresh(interaction.guild)
+        except Exception:
+            log.exception("RSVP %s failed for event %s (saved=%s)", interaction.id, eid, saved)
+            message = ("Attendance saved; dashboard refresh failed. Ask an admin to run /scrim refresh."
+                       if saved else "Could not save attendance. Please try again.")
+            await interaction.followup.send(message, ephemeral=True)
+            return
+        await interaction.followup.send("Attendance updated.", ephemeral=True)
+
+    bot.add_listener(handle_rsvp, "on_interaction")
