@@ -354,9 +354,9 @@ def register(bot, require_admin, get_channel, run_event):
             await finish(i,"Schedule channel configured.")
 
     @group.command(name="add",description="Schedule a scrim with an optional opponent screenshot")
-    @app_commands.describe(day="YYYY-MM-DD",time="24-hour Eastern time, e.g. 20:00")
-    @app_commands.choices(format=[app_commands.Choice(name=x,value=x) for x in ("BO3","BO5")])
-    async def add(i:discord.Interaction,opponent:app_commands.Range[str,1,100],day:str,time:str,format:app_commands.Choice[str],duration:app_commands.Range[int,15,360]=120,image:discord.Attachment=None,faction_url:str=None):
+    @app_commands.describe(day="YYYY-MM-DD",time="24-hour Eastern time, e.g. 20:00",notes="Optional match details or instructions")
+    @app_commands.choices(format=[app_commands.Choice(name=x,value=x) for x in ("BO3","BO5","MRC","Coaching")])
+    async def add(i:discord.Interaction,opponent:app_commands.Range[str,1,100],day:str,time:str,format:app_commands.Choice[str],duration:app_commands.Range[int,15,360]=120,image:discord.Attachment=None,faction_url:str=None,notes:app_commands.Range[str,1,500]=None):
         if not await begin(i): return
         try:
             dt = parse_time(day,time)
@@ -370,13 +370,13 @@ def register(bot, require_admin, get_channel, run_event):
                 async with db.transaction():
                     if await db.fetchval("SELECT 1 FROM scrim_rest_days WHERE guild_id=$1 AND day=$2",i.guild_id,dt.date()):
                         await i.followup.send("Remove the rest day first.",ephemeral=True); return
-                    eid = await db.fetchval("INSERT INTO scrim_events(guild_id,opponent,starts_at,duration,format,faction_url) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",i.guild_id,opponent,dt,duration,format.value,faction_url)
+                    eid = await db.fetchval("INSERT INTO scrim_events(guild_id,opponent,starts_at,duration,format,faction_url,notes) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",i.guild_id,opponent,dt,duration,format.value,faction_url,notes)
                     if data: await db.execute("INSERT INTO scrim_images(event_id,data,extension) VALUES($1,$2,$3)",eid,*data)
             await finish(i,f"Scrim #{eid} confirmed vs. {clean(opponent)} — {stamp(dt)}.",True)
 
     @group.command(name="edit",description="Edit scrim details without resetting attendance votes")
     @app_commands.describe(image="Replace existing scouting screenshots with this image",notes="Optional match details or instructions")
-    @app_commands.choices(format=[app_commands.Choice(name=x,value=x) for x in ("BO3","BO5")])
+    @app_commands.choices(format=[app_commands.Choice(name=x,value=x) for x in ("BO3","BO5","MRC","Coaching")])
     async def edit(i:discord.Interaction,event_id:int,opponent:app_commands.Range[str,1,100]=None,day:str=None,time:str=None,format:app_commands.Choice[str]=None,duration:app_commands.Range[int,15,360]=None,faction_url:app_commands.Range[str,1,500]=None,notes:app_commands.Range[str,1,500]=None,image:discord.Attachment=None,clear_faction_url:bool=False,clear_notes:bool=False):
         if not await begin(i): return
         async with lock(i.guild_id):
