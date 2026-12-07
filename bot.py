@@ -96,6 +96,19 @@ class PointsBot(commands.Bot):
             synced = await self.tree.sync()
         log.info("Registered %s slash commands", len(synced))
         log.info("Registered command groups: %s", ", ".join(c.name for c in synced))
+        # Report Discord's returned command schema, not just local definitions.
+        for remote_group in synced:
+            if remote_group.name != "scrim":
+                continue
+            for subcommand in getattr(remote_group, "options", []):
+                if subcommand.name != "add":
+                    continue
+                options = getattr(subcommand, "options", [])
+                log.info("Synced /scrim add options: %s", ", ".join(o.name for o in options))
+                for option in options:
+                    if option.name == "format":
+                        log.info("Synced /scrim add formats: %s", ", ".join(c.name for c in getattr(option, "choices", [])))
+
         log.info("KillSwitch scheduling release active; Git commit: %s", os.getenv("RAILWAY_GIT_COMMIT_SHA", "unknown"))
 
     async def close(self):
