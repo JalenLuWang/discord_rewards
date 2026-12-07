@@ -16,4 +16,4 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install -r requirements.txt
       - run: python -m compileall -q bot.py scrim_schedule.py scrim_rsvp.py
-      - run: python -m unittest -v test_scrim_rsvp
+      - run: python -m unittest -v test_scrim_rsvp test_scrim_labels
