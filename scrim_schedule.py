@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import discord
 from discord import app_commands
 from discord.ext import tasks
+from scrim_rsvp import attendance_row, register_rsvp_handler
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
@@ -138,33 +139,6 @@ def register(bot, require_admin, get_channel, run_event):
 
     def button(label,url):
         return discord.ui.Button(label=label,url=url)
-
-    def attendance_row(row):
-        buttons = []
-        for label, answer, style in [
-            ("Available","yes",discord.ButtonStyle.success),
-            ("Tentative","maybe",discord.ButtonStyle.secondary),
-            ("Unavailable","no",discord.ButtonStyle.danger)]:
-            item = discord.ui.Button(label=label,style=style,custom_id=f"scrim:{row['id']}:{answer}")
-            async def callback(interaction, answer=answer, eid=row["id"]):
-                await interaction.response.defer(ephemeral=True)
-                async with lock(interaction.guild_id):
-                    current = await event(interaction.guild_id,eid)
-                    if not current or current["status"] != "confirmed" or current["starts_at"] <= datetime.now(timezone.utc):
-                        await interaction.followup.send("Attendance is closed.",ephemeral=True)
-                        return
-                    await bot.pool.execute("""INSERT INTO scrim_rsvp VALUES($1,$2,$3)
-                        ON CONFLICT(event_id,user_id) DO UPDATE SET answer=$3""",eid,interaction.user.id,answer)
-                    try:
-                        await refresh(interaction.guild)
-                    except (discord.HTTPException, ValueError):
-                        log.exception("Attendance saved but dashboard refresh failed")
-                        await interaction.followup.send("Attendance saved; dashboard refresh failed. Ask an admin to run /scrim refresh.",ephemeral=True)
-                        return
-                await interaction.followup.send("Attendance updated.",ephemeral=True)
-            item.callback = callback
-            buttons.append(item)
-        return discord.ui.ActionRow(*buttons)
 
     async def match_content(row,now):
         eid = row["id"]
@@ -564,6 +538,7 @@ def register(bot, require_admin, get_channel, run_event):
     async def before_tick():
         await bot.wait_until_ready()
 
+    register_rsvp_handler(bot, lock, event, refresh)
     bot.tree.add_command(group)
     runner = None
     async def feed(request):
