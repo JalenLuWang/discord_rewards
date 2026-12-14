@@ -32,13 +32,16 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_modal_payload_and_submission(self):
         full=AsyncMock()
+        self.row["faction_url"]="https://example.com/faction"
         modal=EventDetailsModal(self.row,self.responses,lambda u:f"Player {u}",full)
         payload=modal.to_dict()
         self.assertLessEqual(len(payload["components"]),5)
         self.assertEqual(payload["components"][0]["type"],10)
         content=payload["components"][0]["content"]
-        for phrase in ("Coaching with Cuffy","Available (1)","Player 22","Unavailable (1)","Player 23","Review VOD","Starting: Naka"):
+        for phrase in ("Coaching with Cuffy","Available (1)","Player 22","Unavailable (1)","Player 23","Review VOD","https://example.com/faction"):
             self.assertIn(phrase,content)
+        self.assertNotIn("Starting six",content)
+        self.assertNotIn("Starting: Naka",content)
         self.assertEqual(payload["components"][1]["type"],18)
         i=SimpleNamespace()
         await modal.on_submit(i)
