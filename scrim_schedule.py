@@ -3,6 +3,7 @@ import asyncio
 import io
 import logging
 import os
+import re
 import secrets
 from aiohttp import web
 from datetime import datetime, timedelta, timezone, date
@@ -11,7 +12,7 @@ from urllib.parse import urlencode
 import discord
 from discord import app_commands
 from discord.ext import tasks
-from scrim_rsvp import attendance_row, register_rsvp_handler
+from scrim_rsvp import attendance_row, reminder_view, register_rsvp_handler
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
@@ -22,6 +23,7 @@ CREATE TABLE IF NOT EXISTS scrim_settings (
  reminder_role BIGINT, calendar_url TEXT, feed_token TEXT
 );
 ALTER TABLE scrim_settings ADD COLUMN IF NOT EXISTS feed_token TEXT;
+ALTER TABLE scrim_settings ADD COLUMN IF NOT EXISTS reminder_channel_id BIGINT;
 ALTER TABLE scrim_settings ADD COLUMN IF NOT EXISTS selected_event BIGINT;
 CREATE TABLE IF NOT EXISTS scrim_events (
  id BIGSERIAL PRIMARY KEY, guild_id BIGINT NOT NULL, opponent TEXT NOT NULL,
@@ -95,8 +97,48 @@ def reminder_text(row, kind):
                f"**Start:** {stamp(row['starts_at'])} ({stamp(row['starts_at'],'R')})\n"
                f"**Format:** {row['format']} • {row['duration']} minutes")
     if kind == "morning":
-        return f"@everyone 📅 **{event_kind(row)} today!**\n" + details + "\nPlease RSVP on the weekly schedule."
-    return f"⏰ **{event_kind(row)} starting shortly!**\n" + details
+        return f"@everyone 📅 **{event_kind(row)} today!**\n" + details + "\nPlease confirm your availability below."
+    return f"⏰ **{event_kind(row)} starting shortly!**\n" + details + "\nPlease update your availability if anything has changed."
+
+def reminder_due(start, now):
+    """Allow catch-up without sending the morning ping during the final hour."""
+    minutes = (start-now).total_seconds()/60
+    if minutes <= 0:
+        return ()
+    local = now.astimezone(ET)
+    if minutes <= 60:
+        return ("final",)
+    if start.astimezone(ET).date() == local.date() and local.hour >= 11:
+        return ("morning",)
+    return ()
+
+def vote_counts(responses):
+    return {answer: sum(r["answer"] == answer for r in responses) for answer in ("yes","maybe","no")}
+
+def modal_content(row, responses, member_name):
+    lines = [f"## {clean(event_title(row))}",
+             f"**{stamp(row['starts_at'])}** • {row['format']} • {row['duration']} min"]
+    for label,answer in (("Available","yes"),("Tentative","maybe"),("Unavailable","no")):
+        names = [clean(member_name(r["user_id"]))[:60] for r in responses if r["answer"] == answer]
+        shown = ", ".join(names[:10]) or "—"
+        if len(names)>10: shown += f" (+{len(names)-10} more)"
+        lines.append(f"**{label} ({len(names)})**\n{shown}")
+    lines.append("**Starting six / substitutes**\n"+clean(row["roster"] or "Not yet announced")[:800])
+    lines.append("**Event notes**\n"+clean(row["notes"] or "—")[:500])
+    lines.append(f"-# Event #{row['id']} • Submit to open screenshots and links privately, or close with X.")
+    return "\n\n".join(lines)[:3900]
+
+class EventDetailsModal(discord.ui.Modal):
+    def __init__(self, row, responses, member_name, open_full):
+        super().__init__(title="Event details",timeout=300)
+        self.open_full = open_full
+        self.add_item(discord.ui.TextDisplay(modal_content(row,responses,member_name)))
+        self.add_item(discord.ui.Label(text="More details (optional)",
+            component=discord.ui.Select(options=[discord.SelectOption(label="Show screenshots and links",value="full")],
+                min_values=0,max_values=1,required=False,placeholder="Open full event details")))
+
+    async def on_submit(self, interaction):
+        await self.open_full(interaction)
 
 def google_link(row):
     fmt = lambda dt: dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -194,7 +236,7 @@ def register(bot, require_admin, get_channel, run_event):
             links.append(button("View faction",row["faction_url"]))
         children.append(discord.ui.ActionRow(*links))
         if row["starts_at"] > now:
-            children.append(attendance_row(row))
+            children.append(attendance_row(row,vote_counts(responses)))
         return discord.ui.Container(*children,accent_color=0x23a559),files
 
     def component_count(item):
@@ -215,17 +257,9 @@ def register(bot, require_admin, get_channel, run_event):
         rows = await bot.pool.fetch("""SELECT * FROM scrim_events WHERE guild_id=$1 AND status='confirmed'
             AND starts_at >= $2 AND starts_at < $3 ORDER BY starts_at,id""",guild.id,start,end)
         rest = {r["day"] for r in await bot.pool.fetch("SELECT day FROM scrim_rest_days WHERE guild_id=$1",guild.id)}
-        lines = ["# 📅 KILLSWITCH WEEKLY SCHEDULE",
-                 f"**{start:%B %d} – {(end-timedelta(days=1)):%B %d, %Y}**",
-                 "All times display in your local time zone."]
-        for i in range(7):
-            day = (start+timedelta(days=i)).date()
-            matches = [r for r in rows if r["starts_at"].astimezone(ET).date()==day]
-            matches_text = [f"🟢 **{clean(event_title(r))}** • {stamp(r['starts_at'],'t')} • {r['format']} · #{r['id']}" for r in matches]
-            value = "\n".join(matches_text) if matches_text else ("🌙 Rest day" if day in rest else ("— No scrim" if day < now.astimezone(ET).date() else "🟡 Scrim Scheduling in Progress"))
-            lines.append(f"**{day.strftime('%A • %b %d')}**\n{value}")
-        lines.append("-# Live schedule • /scrim calendar to download upcoming events")
-        header = [discord.ui.TextDisplay("\n\n".join(lines)[:3500])]
+        header = [discord.ui.TextDisplay(
+            f"# 📅 KILLSWITCH WEEKLY SCHEDULE\n**{start:%B %d} – {(end-timedelta(days=1)):%B %d, %Y}**\n"
+            "All times display in your local time zone. RSVP below or select View Details.")]
         links = []
         base = os.getenv("SCRIM_PUBLIC_URL", "").rstrip("/")
         feed = f"{base}/calendar/{cfg['feed_token']}.ics" if base and cfg["feed_token"] else None
@@ -235,20 +269,27 @@ def register(bot, require_admin, get_channel, run_event):
             links.append(button("Shared calendar",cfg["calendar_url"]))
         if links:
             header.append(discord.ui.ActionRow(*links))
-        overview = discord.ui.Container(*header,accent_color=0x5865f2)
-        # Pack complete match cards in chronological order within Discord V2 limits.
-        pages = [([overview],[])]
-        for r in rows:
-            card,files = await match_content(r,now)
-            items,existing = pages[-1]
-            if (sum(component_count(x) for x in items)+component_count(card)>40
-                or sum(text_length(x) for x in items)+text_length(card)>3900
-                or len(existing)+len(files)>10
-                or sum(len(data) for _,data in existing+files)>20*1024*1024):
-                items,existing = [discord.ui.TextDisplay(f"## KillSwitch weekly schedule • continued ({len(pages)+1})")],[]
-                pages.append((items,existing))
-            items.append(card)
-            existing.extend(files)
+        pages = [([discord.ui.Container(*header,accent_color=0x5865f2)],[])]
+        for i in range(7):
+            day = (start+timedelta(days=i)).date()
+            matches = [r for r in rows if r["starts_at"].astimezone(ET).date()==day]
+            blocks = []
+            if not matches:
+                status = "🌙 Rest day" if day in rest else ("— No scrim" if day < now.astimezone(ET).date() else "🟡 Scrim Scheduling in Progress")
+                blocks.append([discord.ui.TextDisplay(f"**{day.strftime('%A • %b %d')}**\n{status}")])
+            for j,r in enumerate(matches):
+                responses = await bot.pool.fetch("SELECT user_id,answer FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",r["id"])
+                prefix = f"**{day.strftime('%A • %b %d')}**\n"
+                label = f"🟢 **{clean(event_title(r))}** • {stamp(r['starts_at'],'t')} • {r['format']} • {r['duration']} min"
+                if r["starts_at"]<=now: label += " • RSVP closed"
+                blocks.append([discord.ui.TextDisplay(prefix+label),
+                    attendance_row(r,vote_counts(responses),details=True,closed=r["starts_at"]<=now)])
+            for block in blocks:
+                items,files = pages[-1]
+                if sum(component_count(x) for x in items+block)>40 or sum(text_length(x) for x in items+block)>3900:
+                    items,files = [discord.ui.TextDisplay(f"## KillSwitch weekly schedule • continued ({len(pages)+1})")],[]
+                    pages.append((items,files))
+                items.extend(block)
         old_pages = {r["page"]:r for r in await bot.pool.fetch("SELECT * FROM scrim_dashboard_pages WHERE guild_id=$1",guild.id)}
         async def delete_tracked(channel_id,message_id):
             old = await get_channel(guild,channel_id)
@@ -300,6 +341,48 @@ def register(bot, require_admin, get_channel, run_event):
             await delete_tracked(r["message_channel"],r["message_id"])
             await bot.pool.execute("UPDATE scrim_events SET message_id=NULL,message_channel=NULL WHERE id=$1",r["id"])
 
+    async def full_details(interaction,eid):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            row = await event(interaction.guild_id,eid)
+            if not row or row["status"]!="confirmed":
+                await interaction.followup.send("This event is no longer available.",ephemeral=True)
+                return
+            card,attachments = await match_content(row,datetime.now(timezone.utc))
+            view = discord.ui.LayoutView(timeout=900)
+            view.add_item(card)
+            await interaction.followup.send(view=view,files=[discord.File(io.BytesIO(data),filename=name) for name,data in attachments],ephemeral=True,allowed_mentions=NONE)
+        except Exception:
+            log.exception("Full event details failed")
+            await interaction.followup.send("Could not load event details. Try again.",ephemeral=True)
+
+    async def show_details(interaction,eid):
+        async def load():
+            row = await event(interaction.guild_id,eid)
+            if not row or row["status"]!="confirmed":
+                return None,[]
+            responses = await bot.pool.fetch("SELECT user_id,answer FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",eid)
+            return row,responses
+        try:
+            row,responses = await asyncio.wait_for(load(),timeout=2)
+            if not row:
+                await interaction.response.send_message("This event is no longer available.",ephemeral=True)
+                return
+            def member_name(uid):
+                member = interaction.guild.get_member(uid)
+                return member.display_name if member else f"<@{uid}>"
+            async def open_full(i):
+                await full_details(i,eid)
+            await interaction.response.send_modal(EventDetailsModal(row,responses,member_name,open_full))
+        except Exception:
+            log.exception("Event details modal failed")
+            if not interaction.response.is_done():
+                await interaction.response.send_message("Could not open the pop-up. Use /scrim details or try again.",ephemeral=True)
+
+    @group.command(name="details",description="Privately view full event details and scouting screenshots")
+    async def details(i:discord.Interaction,event_id:int):
+        await full_details(i,event_id)
+
     async def begin(interaction):
         if not await require_admin(interaction):
             return False
@@ -313,6 +396,7 @@ def register(bot, require_admin, get_channel, run_event):
         try:
             await refresh(interaction.guild)
             await cleanup_reminders(interaction.guild,datetime.now(timezone.utc))
+            await sync_reminders(interaction.guild)
             if alert:
                 # Reuse the existing points log; never post administrative updates
                 # in the schedule channel or mention the team for these updates.
@@ -334,22 +418,34 @@ def register(bot, require_admin, get_channel, run_event):
             await interaction.followup.send(message+" Saved, but channel refresh failed. Check permissions and run /scrim refresh.",ephemeral=True)
 
     @group.command(name="setup",description="Configure the schedule channel and optional calendar subscription")
-    async def setup(i:discord.Interaction,channel:discord.TextChannel,calendar_url: str=None):
+    async def setup(i:discord.Interaction,channel:discord.TextChannel,calendar_url: str=None,reminder_channel:discord.TextChannel=None):
         if not await require_admin(i): return
+        if reminder_channel and reminder_channel.id == channel.id:
+            await i.response.send_message("Choose a separate reminder channel.",ephemeral=True); return
         if calendar_url and not calendar_url.startswith("https://"):
             await i.response.send_message("Use an HTTPS calendar subscription link.",ephemeral=True); return
         await i.response.defer(ephemeral=True)
         async with lock(i.guild_id):
             previous = await settings(i.guild_id)
-            await bot.pool.execute("""INSERT INTO scrim_settings(guild_id,channel_id,dashboard_id,reminder_role,calendar_url,feed_token) VALUES($1,$2,NULL,$3,$4,$5)
-                ON CONFLICT(guild_id) DO UPDATE SET channel_id=$2,reminder_role=$3,calendar_url=$4,
-                dashboard_id=CASE WHEN scrim_settings.channel_id=$2 THEN scrim_settings.dashboard_id ELSE NULL END""",i.guild_id,channel.id,None,calendar_url,secrets.token_urlsafe(32))
+            await bot.pool.execute("""INSERT INTO scrim_settings(guild_id,channel_id,dashboard_id,reminder_role,calendar_url,feed_token,reminder_channel_id) VALUES($1,$2,NULL,$3,$4,$5,$6)
+                ON CONFLICT(guild_id) DO UPDATE SET channel_id=$2,reminder_role=$3,calendar_url=COALESCE($4,scrim_settings.calendar_url),reminder_channel_id=COALESCE($6,scrim_settings.reminder_channel_id),
+                dashboard_id=CASE WHEN scrim_settings.channel_id=$2 THEN scrim_settings.dashboard_id ELSE NULL END""",i.guild_id,channel.id,None,calendar_url,secrets.token_urlsafe(32),reminder_channel.id if reminder_channel else None)
             if previous and previous["channel_id"] != channel.id and previous["dashboard_id"]:
                 old = await get_channel(i.guild,previous["channel_id"])
                 if old:
                     try: await old.get_partial_message(previous["dashboard_id"]).delete()
                     except discord.NotFound: pass
             await finish(i,"Schedule channel configured.")
+
+    @group.command(name="reminder-channel",description="Set the separate channel for event reminders")
+    async def reminder_channel_cmd(i:discord.Interaction,channel:discord.TextChannel):
+        if not await begin(i): return
+        async with lock(i.guild_id):
+            cfg = await settings(i.guild_id)
+            if channel.id == cfg["channel_id"]:
+                await i.followup.send("Choose a separate reminder channel.",ephemeral=True); return
+            await bot.pool.execute("UPDATE scrim_settings SET reminder_channel_id=$2 WHERE guild_id=$1",i.guild_id,channel.id)
+            await finish(i,"Reminder channel configured.")
 
     @group.command(name="add",description="Schedule a scrim with an optional opponent screenshot")
     @app_commands.describe(day="YYYY-MM-DD",time="24-hour Eastern time, e.g. 20:00",notes="Optional match details or instructions")
@@ -559,7 +655,11 @@ def register(bot, require_admin, get_channel, run_event):
     async def before_tick():
         await bot.wait_until_ready()
 
-    register_rsvp_handler(bot, lock, event, refresh)
+    async def refresh_votes(guild):
+        await refresh(guild)
+        await sync_reminders(guild)
+
+    register_rsvp_handler(bot, lock, event, refresh_votes, show_details)
     bot.tree.add_command(group)
     runner = None
     async def feed(request):
