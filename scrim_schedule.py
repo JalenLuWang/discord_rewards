@@ -125,9 +125,11 @@ def modal_content(row, responses, member_name):
         shown = ", ".join(names[:10]) or "—"
         if len(names)>10: shown += f" (+{len(names)-10} more)"
         lines.append(f"**{label} ({len(names)})**\n{shown}")
-    lines.append("**Starting six / substitutes**\n"+clean(row["roster"] or "Not yet announced")[:800])
-    lines.append("**Event notes**\n"+clean(row["notes"] or "—")[:500])
-    lines.append(f"-# Event #{row['id']} • Submit to open screenshots and links privately, or close with X.")
+    if row["notes"]:
+        lines.append("**Event notes**\n"+clean(row["notes"])[:500])
+    if row["faction_url"]:
+        lines.append("**Opponent faction**\n"+row["faction_url"])
+    lines.append(f"-# Event #{row['id']} • Submit to view uploaded photos privately, or close with X.")
     return "\n\n".join(lines)[:3900]
 
 class EventDetailsModal(discord.ui.Modal):
@@ -135,9 +137,9 @@ class EventDetailsModal(discord.ui.Modal):
         super().__init__(title="Event details",timeout=300)
         self.open_full = open_full
         self.add_item(discord.ui.TextDisplay(modal_content(row,responses,member_name)))
-        self.add_item(discord.ui.Label(text="More details (optional)",
-            component=discord.ui.Select(options=[discord.SelectOption(label="Show screenshots and links",value="full")],
-                min_values=0,max_values=1,required=False,placeholder="Open full event details")))
+        self.add_item(discord.ui.Label(text="Opponent photos (optional)",
+            component=discord.ui.Select(options=[discord.SelectOption(label="View opponent photos",value="full")],
+                min_values=0,max_values=1,required=False,placeholder="View uploaded screenshots")))
 
     async def on_submit(self, interaction):
         await self.open_full(interaction)
@@ -290,8 +292,6 @@ def register(bot, require_admin, get_channel, run_event):
             shown = " ".join(users[:25]) or "—"
             if len(users)>25: shown += f" (+{len(users)-25} more)"
             lines.append(f"**{name} ({len(users)})**\n{shown}")
-        if row["roster"]:
-            lines.append("**Starting six / substitutes**\n"+clean(row["roster"])[:900])
         if row["notes"]:
             lines.append("**Match notes**\n"+clean(row["notes"])[:500])
         lines.append(f"-# Confirmed • Scrim #{eid}")
