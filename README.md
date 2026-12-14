@@ -13,7 +13,7 @@ The bot maintains **one shared, pinned dashboard** in `#scrim-schedule`. It disp
 
 Each scheduled event displays its date, local start time, format and expected duration, followed by Available, Tentative, Unavailable and View Details buttons. Counts are shared with both reminder messages. Regular scrims use **KillSwitch vs. [Opponent]**; coaching and MRC use their own event names.
 
-View Details opens a private Discord modal with the attendance list, roster and notes. Submit the modal or run `/scrim details event_id:1` to view full details privately, including opponent screenshots, faction links and the individual calendar link. Close the modal with X. Discord does not support embedded scouting screenshots in modals.
+View Details sends a private event card immediately, including attendance lists, notes, uploaded opponent screenshots, faction links and the individual calendar link. `/scrim details event_id:1` opens the same card. The dashboard shows available members and nonempty notes above the RSVP controls. Vote changes update the public dashboard and active reminders, and update the private card when voting from it.
 
 The bot updates the schedule chronologically and uses continuation messages if Discord's component limits are reached. Weekly rollover removes old display pages, not stored attendance. Editing an event preserves votes; attendance closes at start. 
 
@@ -52,7 +52,7 @@ Use `/scrim edit event_id:1` and supply only fields you want to change: `opponen
 
 - At 11 AM Eastern, confirmed events later that day receive an @everyone announcement in #scrim. Catch-up announcements are sent when more than an hour remains.
 - One hour before the event, everyone who has RSVP'd is tagged (all statuses). If nobody has responded, the final reminder is skipped.
-- Both reminders include RSVP buttons with the same live counts as the dashboard. Vote changes never repeat the original ping.
+- Both reminders include RSVP buttons with the same live counts as the dashboard. Vote changes never repeat the original ping. When multiple reminders are due together, they are sent by event start time, earliest first (event ID breaks ties). Previously delivered messages are not reordered.
 - Reminders disappear at the scheduled start or when an event is cancelled/rescheduled; the minute-based loop can take up to a minute while online, and cleanup resumes after restart.
 - The bot automatically finds a unique #scrim text channel or uses the configured reminder channel. To set it explicitly, run `/scrim reminder-channel channel:#scrim`. No reminders are sent to the dashboard when the separate channel is missing. Allow the bot to mention @everyone in #scrim.
 - Existing active reminders in the former schedule channel are moved without re-pinging. Administrative confirmations, edits and cancellations still go only to the points log channel.
