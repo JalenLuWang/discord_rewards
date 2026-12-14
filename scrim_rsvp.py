@@ -34,7 +34,7 @@ def reminder_view(row, counts):
     return view
 
 
-def register_rsvp_handler(bot, lock, event, refresh, show_details=None):
+def register_rsvp_handler(bot, lock, event, refresh, show_details=None, refresh_private=None):
     async def handle_rsvp(interaction):
         if interaction.type != discord.InteractionType.component:
             return
@@ -54,7 +54,11 @@ def register_rsvp_handler(bot, lock, event, refresh, show_details=None):
                 await show_details(interaction, eid)
             return
         # Acknowledge immediately, before the lock, SQL or message uploads.
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        message = getattr(interaction, 'message', None)
+        private = bool(refresh_private and getattr(getattr(message, 'flags', None), 'ephemeral', False))
+        # A deferred message update lets us edit the clicked ephemeral card via
+        # this interaction's webhook; public buttons use an ephemeral acknowledgement.
+        await interaction.response.defer(ephemeral=True, thinking=not private)
         saved = False
         try:
             async with lock(interaction.guild_id):
@@ -65,7 +69,11 @@ def register_rsvp_handler(bot, lock, event, refresh, show_details=None):
                 await bot.pool.execute("""INSERT INTO scrim_rsvp VALUES($1,$2,$3)
                     ON CONFLICT(event_id,user_id) DO UPDATE SET answer=$3""", eid, interaction.user.id, answer)
                 saved = True
-                await refresh(interaction.guild)
+                try:
+                    await refresh(interaction.guild)
+                finally:
+                    if private:
+                        await refresh_private(interaction, current)
         except Exception:
             log.exception("RSVP %s failed for event %s (saved=%s)", interaction.id, eid, saved)
             message = ("Attendance saved; dashboard refresh failed. Ask an admin to run /scrim refresh."
