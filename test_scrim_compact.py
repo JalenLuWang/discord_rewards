@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import discord
 from discord.ext import commands
 from scrim_rsvp import attendance_row, reminder_view
-from scrim_schedule import (ET, EventDetailsModal, modal_content, reminder_due,
+from scrim_schedule import (ET, reminder_due,
                             vote_counts, register, week_bounds, dashboard_pages, component_count)
 
 
@@ -30,23 +30,6 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(layout.is_persistent())
         self.assertEqual(len(layout.to_components()[0]["components"]),4)
 
-    async def test_native_modal_payload_and_submission(self):
-        full=AsyncMock()
-        self.row["faction_url"]="https://example.com/faction"
-        modal=EventDetailsModal(self.row,self.responses,lambda u:f"Player {u}",full)
-        payload=modal.to_dict()
-        self.assertLessEqual(len(payload["components"]),5)
-        self.assertEqual(payload["components"][0]["type"],10)
-        content=payload["components"][0]["content"]
-        for phrase in ("Coaching with Cuffy","Available (1)","Player 22","Unavailable (1)","Player 23","Review VOD","https://example.com/faction"):
-            self.assertIn(phrase,content)
-        self.assertNotIn("Starting six",content)
-        self.assertNotIn("Starting: Naka",content)
-        self.assertEqual(payload["components"][1]["type"],18)
-        i=SimpleNamespace()
-        await modal.on_submit(i)
-        full.assert_awaited_once_with(i)
-
     async def test_reminder_clock_and_midnight_boundary(self):
         now=datetime(2026,12,14,11,0,tzinfo=ET)
         start=datetime(2026,12,14,20,0,tzinfo=ET)
@@ -64,6 +47,7 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
         bot=commands.Bot(command_prefix="!",intents=discord.Intents.none())
         self.addAsyncCleanup(bot.close)
         row=self.row
+        row["faction_url"]="https://example.com/faction"
         # Ensure the example event lies in the current dashboard week.
         _,end=week_bounds(self.now)
         if row["starts_at"]>=end:
@@ -101,6 +85,7 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
         async def fetch(sql,*args):
             if "FROM scrim_rsvp" in sql: return [dict(user_id=k,answer=v) for k,v in votes.items()]
             if "FROM scrim_reminder_posts" in sql: return posts
+            if "FROM scrim_images" in sql: return [dict(id=7,data=b"\x89PNG\r\n\x1a\n",extension="png")]
             if "AND starts_at >=" in sql: return [row]
             if "FROM scrim_rest_days" in sql or "FROM scrim_dashboard_pages" in sql or "message_id IS NOT NULL" in sql: return []
             raise AssertionError(sql)
@@ -124,6 +109,12 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(votes,{22:"yes",23:"no",33:"maybe"})
             dashboard=messages[100].view.to_components()
             self.assertTrue(all(item["type"]==17 for item in dashboard))
+            dashboard_text="\n".join(item["content"] for card in dashboard for item in card["components"] if item["type"]==10)
+            self.assertIn("**Available (1)**\n<@22>",dashboard_text)
+            self.assertIn("**Notes:** Review VOD",dashboard_text)
+            self.assertNotIn("<@23>",dashboard_text)
+            self.assertNotIn("<@33>",dashboard_text)
+            self.assertFalse(messages[100].edits[-1]["allowed_mentions"].users)
             buttons=[c for card in dashboard for item in card["components"] if item["type"]==1 for c in item["components"]]
             self.assertEqual([x["label"] for x in buttons],["Available (1)","Tentative (1)","Unavailable (1)","View Details"])
             for mid in (200,201):
@@ -132,10 +123,39 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(messages[mid].edits[-1]["allowed_mentions"].users)
         self.assertTrue(messages[201].content.startswith("<@22> <@23>\n"))
         i=SimpleNamespace(type=discord.InteractionType.component,data={"component_type":2,"custom_id":"scrim:8:details"},
-             guild_id=1,guild=guild,response=SimpleNamespace(send_modal=AsyncMock(),send_message=AsyncMock(),is_done=lambda:False))
+             guild_id=1,guild=guild,response=SimpleNamespace(defer=AsyncMock(),send_modal=AsyncMock()),
+             followup=SimpleNamespace(send=AsyncMock()))
         await handler(i)
-        i.response.send_modal.assert_awaited_once()
-        self.assertIn("Tentative (1)",i.response.send_modal.await_args.args[0].to_dict()["components"][0]["content"])
+        i.response.defer.assert_awaited_once_with(ephemeral=True,thinking=True)
+        i.response.send_modal.assert_not_awaited()
+        i.followup.send.assert_awaited_once()
+        sent=i.followup.send.await_args.kwargs
+        self.assertTrue(sent["ephemeral"])
+        self.assertEqual([f.filename for f in sent["files"]],["opponent-7.png"])
+        card=sent["view"].to_components()[0]["components"]
+        content=card[0]["content"]
+        for phrase in ("Coaching with Cuffy","Available (1)","<@22>","Tentative (1)","<@33>","Review VOD"):
+            self.assertIn(phrase,content)
+        self.assertNotIn("Starting six",content)
+        self.assertEqual(card[1]["type"],12)
+        self.assertEqual(card[1]["items"][0]["media"]["url"],"attachment://opponent-7.png")
+        self.assertEqual(card[2]["components"][1]["url"],"https://example.com/faction")
+        self.assertEqual(card[3]["components"][0]["label"],"Available (1)")
+        # Vote from the private card and update its own counts in place.
+        i=SimpleNamespace(id=100,type=discord.InteractionType.component,data={"component_type":2,"custom_id":"scrim:8:yes"},
+             guild_id=1,guild=guild,user=SimpleNamespace(id=33),message=SimpleNamespace(flags=SimpleNamespace(ephemeral=True)),
+             response=SimpleNamespace(defer=AsyncMock()),followup=SimpleNamespace(send=AsyncMock()),edit_original_response=AsyncMock())
+        await handler(i)
+        i.response.defer.assert_awaited_once_with(ephemeral=True,thinking=False)
+        i.edit_original_response.assert_awaited_once()
+        updated=i.edit_original_response.await_args.kwargs["view"].to_components()[0]["components"]
+        self.assertIn("Available (2)",updated[0]["content"])
+        self.assertEqual(updated[3]["components"][0]["label"],"Available (2)")
+        self.assertEqual(votes,{22:"yes",23:"no",33:"yes"})
+        dashboard_text="\n".join(item["content"] for card in messages[100].view.to_components() for item in card["components"] if item["type"]==10)
+        self.assertIn("**Available (2)**\n<@22> <@33>",dashboard_text)
+        for mid in (200,201):
+            self.assertEqual(messages[mid].view.children[0].label,"Available (2)")
 
     async def test_visual_layout_for_actual_busy_week(self):
         start=datetime(2026,12,14,tzinfo=ET)
@@ -193,3 +213,21 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
                     if isinstance(child,discord.ui.ActionRow):
                         ids.extend(b.custom_id for b in child.children if b.custom_id.endswith(":details"))
         self.assertEqual(ids,[f"scrim:{i}:details" for i in range(1,13)])
+
+    async def test_long_notes_and_available_names_stay_within_limits(self):
+        start=datetime(2026,12,14,tzinfo=ET)
+        rows=[dict(id=i,starts_at=start+timedelta(hours=i),format="MRC",opponent="MRC",
+                   duration=60,notes="A"*500) for i in range(1,9)]
+        available={i:list(range(100000000000000000,100000000000000025)) for i in range(1,9)}
+        pages=dashboard_pages(start,start+timedelta(days=7),start,rows,set(),
+                              {i:{"yes":25} for i in range(1,9)},[],available)
+        ids=[]
+        for cards,_ in pages:
+            self.assertLessEqual(sum(component_count(c) for c in cards),40)
+            text="\n".join(child.content for c in cards for child in c.children if isinstance(child,discord.ui.TextDisplay))
+            self.assertLessEqual(len(text),4000)
+            for card in cards:
+                for child in card.children:
+                    if isinstance(child,discord.ui.ActionRow):
+                        ids.extend(b.custom_id for b in child.children if b.custom_id.endswith(":details"))
+        self.assertEqual(ids,[f"scrim:{i}:details" for i in range(1,9)])
