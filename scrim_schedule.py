@@ -280,7 +280,7 @@ def register(bot, require_admin, get_channel, run_event):
             for j,r in enumerate(matches):
                 responses = await bot.pool.fetch("SELECT user_id,answer FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",r["id"])
                 prefix = f"**{day.strftime('%A • %b %d')}**\n"
-                label = f"🟢 **{clean(event_title(r))}** • {stamp(r['starts_at'],'t')} • {r['format']} • {r['duration']} min"
+                label = f"🟢 **{clean(event_title(r))}** • {stamp(r['starts_at'],'t')} • {r['format']} • {r['duration']} min · #{r['id']}"
                 if r["starts_at"]<=now: label += " • RSVP closed"
                 blocks.append([discord.ui.TextDisplay(prefix+label),
                     attendance_row(r,vote_counts(responses),details=True,closed=r["starts_at"]<=now)])
@@ -686,7 +686,7 @@ def register(bot, require_admin, get_channel, run_event):
         await bot.pool.execute("""INSERT INTO scrim_reminder_posts(event_id,kind,scheduled_start,batch,channel_id,removed)
             VALUES($1,$2,$3,-1,$4,TRUE) ON CONFLICT DO NOTHING""",eid,kind,start,channel.id)
 
-    last_week={}
+    last_dashboard={}
     @tasks.loop(minutes=1)
     async def tick():
         for guild in bot.guilds:
@@ -696,11 +696,20 @@ def register(bot, require_admin, get_channel, run_event):
                     if not cfg: continue
                     now=datetime.now(timezone.utc)
                     await cleanup_reminders(guild,now)
-                    current=week_bounds(now)[0].date()
-                    if last_week.get(guild.id)!=current:
-                        await refresh(guild)
-                        last_week[guild.id]=current
-                    await sync_reminders(guild)
+                    week_start,week_end=week_bounds(now)
+                    closed=await bot.pool.fetchval("""SELECT count(*) FROM scrim_events WHERE guild_id=$1
+                        AND status='confirmed' AND starts_at >= $2 AND starts_at < $3 AND starts_at <= $4""",guild.id,week_start,week_end,now)
+                    key=(week_start.date(),closed)
+                    if last_dashboard.get(guild.id)!=key:
+                        try:
+                            await refresh(guild)
+                            last_dashboard[guild.id]=key
+                        except Exception:
+                            log.exception("Dashboard refresh failed; reminder maintenance will continue")
+                    try:
+                        await sync_reminders(guild)
+                    except Exception:
+                        log.exception("Reminder refresh failed; new reminder delivery will continue")
                     channel=await reminder_destination(guild,cfg)
                     if not channel: continue
                     local=now.astimezone(ET)
