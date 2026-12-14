@@ -390,6 +390,14 @@ def register(bot, require_admin, get_channel, run_event):
             log.exception("Full event details failed")
             await interaction.followup.send("Could not load event details. Try again.",ephemeral=True)
 
+    async def refresh_private_details(interaction,row):
+        card,attachments=await match_content(row,datetime.now(timezone.utc))
+        view=discord.ui.LayoutView(timeout=900)
+        view.add_item(card)
+        await interaction.edit_original_response(view=view,
+            attachments=[discord.File(io.BytesIO(data),filename=name) for name,data in attachments],
+            allowed_mentions=NONE)
+
     @group.command(name="details",description="Privately view full event details and scouting screenshots")
     async def details(i:discord.Interaction,event_id:int):
         await full_details(i,event_id)
@@ -746,7 +754,7 @@ def register(bot, require_admin, get_channel, run_event):
         finally:
             await sync_reminders(guild)
 
-    register_rsvp_handler(bot, lock, event, refresh_votes, full_details)
+    register_rsvp_handler(bot, lock, event, refresh_votes, full_details, refresh_private_details)
     bot.tree.add_command(group)
     runner = None
     async def feed(request):
