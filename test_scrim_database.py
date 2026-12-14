@@ -133,3 +133,50 @@ class DatabaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await run_at(start+timedelta(days=7))
         self.assertEqual(len(schedule.messages),1)
         self.assertEqual(await pool.fetchval("SELECT count(*) FROM scrim_rsvp WHERE event_id=$1",eid),3)
+
+    async def test_same_day_reminders_follow_start_time_not_creation_id(self):
+        pool=await asyncpg.create_pool(os.environ["QA_DATABASE_URL"],min_size=1,max_size=2)
+        self.addAsyncCleanup(pool.close)
+        await pool.execute(SCHEMA)
+        gid=98232
+        await pool.execute("INSERT INTO scrim_settings(guild_id,channel_id) VALUES($1,10)",gid)
+        today=datetime.now(ET).date()+timedelta(days=1)
+        morning=datetime.combine(today,datetime.min.time(),ET)+timedelta(hours=11)
+        starts=[morning+timedelta(hours=h) for h in (9,3,6)]
+        for time,name in zip(starts,("Late","Early","Middle")):
+            eid=await pool.fetchval("""INSERT INTO scrim_events(guild_id,opponent,starts_at,duration,format)
+                VALUES($1,$2,$3,60,'BO5') RETURNING id""",gid,name,time)
+            await pool.execute("INSERT INTO scrim_rsvp VALUES($1,22,'yes')",eid)
+        schedule=Channel(10,"weekly-schedule")
+        scrim=Channel(20,"scrim")
+        guild=SimpleNamespace(id=gid,text_channels=[schedule,scrim],get_channel=lambda cid:{10:schedule,20:scrim}.get(cid))
+        bot=commands.Bot(command_prefix="!",intents=discord.Intents.none())
+        self.addAsyncCleanup(bot.close)
+        bot.pool=pool
+        bot._connection._guilds[gid]=guild
+        async def get_channel(g,cid):
+            return g.get_channel(cid)
+        init,_=register(bot,AsyncMock(return_value=True),get_channel,AsyncMock())
+        tick=inspect.getclosurevars(init).nonlocals["tick"]
+        class Clock(datetime):
+            instant=morning
+            @classmethod
+            def now(cls,tz=None):
+                return cls.instant.astimezone(tz) if tz else cls.instant.replace(tzinfo=None)
+        async def run_at(at):
+            Clock.instant=at
+            with patch("scrim_schedule.datetime",Clock):
+                await tick.coro()
+        await run_at(morning)
+        self.assertEqual(len(scrim.sent),3)
+        for msg,name in zip(scrim.sent,("Early","Middle","Late")):
+            self.assertIn(f"KillSwitch vs. {name}",msg.content)
+            self.assertTrue(msg.allowed_mentions.everyone)
+        for start,name in zip(sorted(starts),("Early","Middle","Late")):
+            await run_at(start-timedelta(hours=1))
+            self.assertIn(f"KillSwitch vs. {name}",scrim.sent[-1].content)
+            self.assertIn("<@22>",scrim.sent[-1].content)
+            self.assertFalse(scrim.sent[-1].allowed_mentions.everyone)
+            await run_at(start)
+        self.assertEqual(len(scrim.sent),6)
+        self.assertEqual(scrim.messages,{})
