@@ -73,7 +73,7 @@ class DatabaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
             VALUES($1,'Cuffy',$2,60,'Coaching','QA test') RETURNING id""",gid,start)
         await pool.execute("INSERT INTO scrim_rsvp VALUES($1,22,'yes'),($1,23,'no')",eid)
         schedule=Channel(10,"weekly-schedule")
-        scrim=Channel(20,"scrim")
+        scrim=Channel(20,"coaching")
         guild=SimpleNamespace(id=gid,text_channels=[schedule,scrim],get_channel=lambda cid:{10:schedule,20:scrim}.get(cid))
         bot=commands.Bot(command_prefix="!",intents=discord.Intents.none())
         self.addAsyncCleanup(bot.close)
@@ -180,3 +180,87 @@ class DatabaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await run_at(start)
         self.assertEqual(len(scrim.sent),6)
         self.assertEqual(scrim.messages,{})
+
+    async def test_reminders_route_by_format_and_move_without_reping(self):
+        pool=await asyncpg.create_pool(os.environ["QA_DATABASE_URL"],min_size=1,max_size=2)
+        self.addAsyncCleanup(pool.close)
+        await pool.execute(SCHEMA)
+        gid=98233
+        await pool.execute("INSERT INTO scrim_settings(guild_id,channel_id,reminder_channel_id) VALUES($1,10,20)",gid)
+        tomorrow=datetime.now(ET).date()+timedelta(days=1)
+        morning=datetime.combine(tomorrow,datetime.min.time(),ET)+timedelta(hours=11)
+        events=[]
+        for hours,fmt,name in ((9,"BO5","Late"),(3,"MRC","MRC"),(6,"Coaching","Cuffy"),(4,"BO3","Early")):
+            start=morning+timedelta(hours=hours)
+            eid=await pool.fetchval("""INSERT INTO scrim_events(guild_id,opponent,starts_at,duration,format)
+                VALUES($1,$2,$3,60,$4) RETURNING id""",gid,name,start,fmt)
+            await pool.execute("INSERT INTO scrim_rsvp VALUES($1,22,'yes')",eid)
+            events.append((start,eid,fmt,name))
+        schedule=Channel(10,"weekly-schedule")
+        scrim=Channel(20,"scrim")
+        coaching=Channel(30,"coaching")
+        mrc=Channel(40,"mrc")
+        channels={c.id:c for c in (schedule,scrim,coaching,mrc)}
+        guild=SimpleNamespace(id=gid,text_channels=[schedule,scrim,coaching],get_channel=channels.get)
+        bot=commands.Bot(command_prefix="!",intents=discord.Intents.none())
+        self.addAsyncCleanup(bot.close)
+        bot.pool=pool
+        bot._connection._guilds[gid]=guild
+        async def get_channel(g,cid):
+            return g.get_channel(cid)
+        init,_=register(bot,AsyncMock(return_value=True),get_channel,AsyncMock())
+        tick=inspect.getclosurevars(init).nonlocals["tick"]
+        class Clock(datetime):
+            instant=morning
+            @classmethod
+            def now(cls,tz=None):
+                return cls.instant.astimezone(tz) if tz else cls.instant.replace(tzinfo=None)
+        async def run_at(at):
+            Clock.instant=at
+            with patch("scrim_schedule.datetime",Clock):
+                await tick.coro()
+        # Missing #mrc must not fall back to #scrim or block other events.
+        await run_at(morning)
+        self.assertEqual(len(scrim.sent),2)
+        self.assertIn("vs. Early",scrim.sent[0].content)
+        self.assertIn("vs. Late",scrim.sent[1].content)
+        self.assertEqual(len(coaching.sent),1)
+        self.assertIn("Coaching today!",coaching.sent[0].content)
+        self.assertEqual(len(mrc.sent),0)
+        guild.text_channels.append(mrc)
+        await run_at(morning+timedelta(minutes=1))
+        self.assertEqual(len(mrc.sent),1)
+        self.assertIn("MRC today!",mrc.sent[0].content)
+        self.assertTrue(mrc.sent[0].allowed_mentions.everyone)
+        # Simulate an event previously posted in #scrim by the old deployment.
+        _,coaching_id,_,_=events[2]
+        old=coaching.sent[0]
+        migrated=await scrim.send(old.content,view=old.view,allowed_mentions=discord.AllowedMentions.none())
+        await old.delete()
+        await pool.execute("""UPDATE scrim_reminder_posts SET channel_id=$2,message_id=$3
+            WHERE event_id=$1 AND kind='morning' AND batch=0""",coaching_id,scrim.id,migrated.id)
+        await run_at(morning+timedelta(minutes=2))
+        self.assertEqual(len(coaching.sent),2)
+        self.assertFalse(coaching.sent[-1].allowed_mentions.everyone)
+        self.assertNotIn(migrated.id,scrim.messages)
+        # Vote in the coaching channel; same dashboard and reminder data update.
+        handler,=bot.extra_events["on_interaction"]
+        i=SimpleNamespace(id=1,type=discord.InteractionType.component,data={"component_type":2,"custom_id":f"scrim:{coaching_id}:maybe"},
+             guild_id=gid,guild=guild,user=SimpleNamespace(id=33),response=SimpleNamespace(defer=AsyncMock()),
+             followup=SimpleNamespace(send=AsyncMock()))
+        Clock.instant=morning+timedelta(minutes=3)
+        with patch("scrim_schedule.datetime",Clock):
+            await handler(i)
+        i.followup.send.assert_awaited_once_with("Attendance updated.",ephemeral=True)
+        self.assertEqual(coaching.sent[-1].view.children[1].label,"Tentative (1)")
+        for start,eid,fmt,name in sorted(events):
+            target={"MRC":mrc,"Coaching":coaching}.get(fmt,scrim)
+            await run_at(start-timedelta(hours=1))
+            self.assertIn("starting shortly!",target.sent[-1].content)
+            self.assertIn("<@22>",target.sent[-1].content)
+            self.assertFalse(target.sent[-1].allowed_mentions.everyone)
+            self.assertEqual(await pool.fetchval("SELECT channel_id FROM scrim_reminder_posts WHERE event_id=$1 AND kind='final' AND batch=0",eid),target.id)
+            await run_at(start)
+        for target in (scrim,coaching,mrc):
+            self.assertEqual(target.messages,{})
+        self.assertEqual(await pool.fetchval("SELECT count(*) FROM scrim_rsvp v JOIN scrim_events e ON e.id=v.event_id WHERE e.guild_id=$1",gid),5)
