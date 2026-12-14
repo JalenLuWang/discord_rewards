@@ -22,7 +22,7 @@ The bot updates the schedule chronologically and uses continuation messages if D
 | Command | Purpose | Access |
 | --- | --- | --- |
 | `/scrim setup` | Select the schedule channel, optional reminder channel and shared calendar link | Manage Server |
-| `/scrim reminder-channel` | Set the separate reminder channel | Manage Server |
+| `/scrim reminder-channel` | Set the reminder channel for regular scrims | Manage Server |
 | `/scrim details` | Privately view full event details and screenshots | Members |
 | `/scrim add` | Create a scrim with opponent, date, time, format and optional screenshot | Manage Server |
 | `/scrim edit` | Edit opponent, date, time, format, duration, faction URL, notes or replace image by event ID; preserve votes | Manage Server |
@@ -50,12 +50,12 @@ Use `/scrim edit event_id:1` and supply only fields you want to change: `opponen
 
 ### Reminders and schedule changes
 
-- At 11 AM Eastern, confirmed events later that day receive an @everyone announcement in #scrim. Catch-up announcements are sent when more than an hour remains.
+- At 11 AM Eastern, confirmed events later that day receive an @everyone announcement in the event's reminder channel. Catch-up announcements are sent when more than an hour remains.
 - One hour before the event, everyone who has RSVP'd is tagged (all statuses). If nobody has responded, the final reminder is skipped.
 - Both reminders include RSVP buttons with the same live counts as the dashboard. Vote changes never repeat the original ping. When multiple reminders are due together, they are sent by event start time, earliest first (event ID breaks ties). Previously delivered messages are not reordered.
 - Reminders disappear at the scheduled start or when an event is cancelled/rescheduled; the minute-based loop can take up to a minute while online, and cleanup resumes after restart.
-- The bot automatically finds a unique #scrim text channel or uses the configured reminder channel. To set it explicitly, run `/scrim reminder-channel channel:#scrim`. No reminders are sent to the dashboard when the separate channel is missing. Allow the bot to mention @everyone in #scrim.
-- Existing active reminders in the former schedule channel are moved without re-pinging. Administrative confirmations, edits and cancellations still go only to the points log channel.
+- Regular scrims use the configured reminder channel or a unique #scrim text channel; Coaching uses #coaching, and MRC uses #mrc. Both reminder times use the same routing. To configure regular scrims explicitly, run `/scrim reminder-channel channel:#scrim`. Dedicated coaching and MRC channels are discovered by exact name (case insensitive). Missing or ambiguous destinations are skipped, not redirected. Allow the bot to view, send messages, read history and mention @everyone in all three channels.
+- Existing active reminders in a former destination are moved to the correct channel without re-pinging. Administrative confirmations, edits and cancellations still go only to the points log channel.
 
 ### Calendar subscription
 
