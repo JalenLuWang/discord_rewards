@@ -84,6 +84,8 @@ def event_title(row):
     if row["format"] == "Coaching":
         if not name or name.casefold() in {"tbd", "coaching"}:
             return "Coaching"
+        if name.casefold().endswith(" coaching"):
+            name = name[:-len(" coaching")].strip()
         if name.casefold().startswith("coaching "):
             return name
         return "Coaching with " + name
@@ -174,6 +176,77 @@ def ics(rows):
 def clean(s):
     return discord.utils.escape_markdown(s)
 
+def component_count(item):
+    return 1 + sum(component_count(c) for c in getattr(item,"children",[]))
+
+def text_length(item):
+    return (len(item.content) if isinstance(item,discord.ui.TextDisplay) else 0) + sum(text_length(c) for c in getattr(item,"children",[]))
+
+def dashboard_pages(start,end,now,rows,rest,counts,links):
+    """Keep all schedule content inside native cards; never split ordinary days."""
+    groups=[]
+    for i in range(7):
+        day=(start+timedelta(days=i)).date()
+        heading=day.strftime("%A • %b %d")
+        matches=sorted((r for r in rows if r["starts_at"].astimezone(ET).date()==day),
+                       key=lambda r:(r["starts_at"],r["id"]))
+        if not matches:
+            status="🌙 Rest day" if day in rest else ("— No scrim" if day<now.astimezone(ET).date() else "🟡 Scrim Scheduling in Progress")
+            groups.append([discord.ui.TextDisplay(f"**{heading}**\n{status}")])
+            continue
+        # Four events fit together comfortably; unusually busy days can continue
+        # on the next card with a single repeated day heading.
+        for offset in range(0,len(matches),4):
+            block=[]
+            for j,r in enumerate(matches[offset:offset+4]):
+                prefix=f"**{heading}{' (continued)' if offset else ''}**\n" if j==0 else ""
+                meta=[stamp(r["starts_at"],"t")]
+                if r["format"] not in ("MRC","Coaching"):
+                    meta.append(r["format"])
+                meta.append(f"{r['duration']} min")
+                closed=r["starts_at"]<=now
+                if closed: meta.append("RSVP closed")
+                block.extend([discord.ui.TextDisplay(prefix+f"🟢 **{clean(event_title(r))}**\n-# "+" • ".join(meta)),
+                              attendance_row(r,counts.get(r["id"],{}),details=True,closed=closed)])
+            groups.append(block)
+
+    def add_group(cards,group):
+        cards=[list(c) for c in cards]
+        if cards and len(cards[-1])+1+len(group)<=10:
+            cards[-1].extend([discord.ui.Separator(),*group])
+        else:
+            cards.append(list(group))
+        return cards
+
+    def fits(cards):
+        return (sum(1+sum(component_count(x) for x in c) for c in cards)<=40
+                and sum(sum(text_length(x) for x in c) for c in cards)<=3900)
+
+    def header(first):
+        if first:
+            return discord.ui.TextDisplay(
+                f"## 📅 KILLSWITCH WEEKLY SCHEDULE\n**{start:%B %d} – {(end-timedelta(days=1)):%B %d, %Y}**\n"
+                "-# All times display in your local time zone.")
+        return discord.ui.TextDisplay("## KILLSWITCH WEEKLY SCHEDULE\n-# Continued")
+
+    def footer(cards,first):
+        return add_group(cards,[discord.ui.ActionRow(*links)]) if first and links else cards
+
+    def finish(cards):
+        return ([discord.ui.Container(*c,accent_color=0x5865f2) for c in cards],[])
+
+    pages=[]
+    cards=[[header(True)]]
+    for group in groups:
+        candidate=add_group(cards,group)
+        if not fits(footer(candidate,not pages)):
+            pages.append(finish(footer(cards,not pages)))
+            cards=add_group([[header(False)]],group)
+        else:
+            cards=candidate
+    pages.append(finish(footer(cards,not pages)))
+    return pages
+
 def register(bot, require_admin, get_channel, run_event):
     group = app_commands.Group(name="scrim", description="Team schedule and attendance")
     app_commands.guild_only()(group)
@@ -239,12 +312,6 @@ def register(bot, require_admin, get_channel, run_event):
             children.append(attendance_row(row,vote_counts(responses)))
         return discord.ui.Container(*children,accent_color=0x23a559),files
 
-    def component_count(item):
-        return 1 + sum(component_count(c) for c in getattr(item,"children",[]))
-
-    def text_length(item):
-        return (len(item.content) if isinstance(item,discord.ui.TextDisplay) else 0) + sum(text_length(c) for c in getattr(item,"children",[]))
-
     async def refresh(guild):
         cfg = await settings(guild.id)
         if not cfg:
@@ -257,9 +324,6 @@ def register(bot, require_admin, get_channel, run_event):
         rows = await bot.pool.fetch("""SELECT * FROM scrim_events WHERE guild_id=$1 AND status='confirmed'
             AND starts_at >= $2 AND starts_at < $3 ORDER BY starts_at,id""",guild.id,start,end)
         rest = {r["day"] for r in await bot.pool.fetch("SELECT day FROM scrim_rest_days WHERE guild_id=$1",guild.id)}
-        header = [discord.ui.TextDisplay(
-            f"# 📅 KILLSWITCH WEEKLY SCHEDULE\n**{start:%B %d} – {(end-timedelta(days=1)):%B %d, %Y}**\n"
-            "All times display in your local time zone. RSVP below or select View Details.")]
         links = []
         base = os.getenv("SCRIM_PUBLIC_URL", "").rstrip("/")
         feed = f"{base}/calendar/{cfg['feed_token']}.ics" if base and cfg["feed_token"] else None
@@ -267,29 +331,11 @@ def register(bot, require_admin, get_channel, run_event):
             links.extend([button("Calendar subscription (.ics)",feed),button("Google Calendar","https://calendar.google.com/calendar/u/0/r/settings/addbyurl?" + urlencode({"cid":feed}))])
         if cfg["calendar_url"]:
             links.append(button("Shared calendar",cfg["calendar_url"]))
-        if links:
-            header.append(discord.ui.ActionRow(*links))
-        pages = [([discord.ui.Container(*header,accent_color=0x5865f2)],[])]
-        for i in range(7):
-            day = (start+timedelta(days=i)).date()
-            matches = [r for r in rows if r["starts_at"].astimezone(ET).date()==day]
-            blocks = []
-            if not matches:
-                status = "🌙 Rest day" if day in rest else ("— No scrim" if day < now.astimezone(ET).date() else "🟡 Scrim Scheduling in Progress")
-                blocks.append([discord.ui.TextDisplay(f"**{day.strftime('%A • %b %d')}**\n{status}")])
-            for j,r in enumerate(matches):
-                responses = await bot.pool.fetch("SELECT user_id,answer FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",r["id"])
-                prefix = f"**{day.strftime('%A • %b %d')}**\n"
-                label = f"🟢 **{clean(event_title(r))}** • {stamp(r['starts_at'],'t')} • {r['format']} • {r['duration']} min · #{r['id']}"
-                if r["starts_at"]<=now: label += " • RSVP closed"
-                blocks.append([discord.ui.TextDisplay(prefix+label),
-                    attendance_row(r,vote_counts(responses),details=True,closed=r["starts_at"]<=now)])
-            for block in blocks:
-                items,files = pages[-1]
-                if sum(component_count(x) for x in items+block)>40 or sum(text_length(x) for x in items+block)>3900:
-                    items,files = [discord.ui.TextDisplay(f"## KillSwitch weekly schedule • continued ({len(pages)+1})")],[]
-                    pages.append((items,files))
-                items.extend(block)
+        counts={}
+        for r in rows:
+            responses=await bot.pool.fetch("SELECT user_id,answer FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",r["id"])
+            counts[r["id"]]=vote_counts(responses)
+        pages=dashboard_pages(start,end,now,rows,rest,counts,links)
         old_pages = {r["page"]:r for r in await bot.pool.fetch("SELECT * FROM scrim_dashboard_pages WHERE guild_id=$1",guild.id)}
         async def delete_tracked(channel_id,message_id):
             old = await get_channel(guild,channel_id)

@@ -6,7 +6,7 @@ import discord
 from discord.ext import commands
 from scrim_rsvp import attendance_row, reminder_view
 from scrim_schedule import (ET, EventDetailsModal, modal_content, reminder_due,
-                            vote_counts, register, week_bounds)
+                            vote_counts, register, week_bounds, dashboard_pages, component_count)
 
 
 class CompactTests(unittest.IsolatedAsyncioTestCase):
@@ -120,7 +120,8 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
             i.followup.send.assert_awaited_once_with("Attendance updated.",ephemeral=True)
             self.assertEqual(votes,{22:"yes",23:"no",33:"maybe"})
             dashboard=messages[100].view.to_components()
-            buttons=[c for item in dashboard if item["type"]==1 for c in item["components"]]
+            self.assertTrue(all(item["type"]==17 for item in dashboard))
+            buttons=[c for card in dashboard for item in card["components"] if item["type"]==1 for c in item["components"]]
             self.assertEqual([x["label"] for x in buttons],["Available (1)","Tentative (1)","Unavailable (1)","View Details"])
             for mid in (200,201):
                 self.assertEqual([c.label for c in messages[mid].view.children],["Available (1)","Tentative (1)","Unavailable (1)"])
@@ -132,3 +133,60 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
         await handler(i)
         i.response.send_modal.assert_awaited_once()
         self.assertIn("Tentative (1)",i.response.send_modal.await_args.args[0].to_dict()["components"][0]["content"])
+
+    async def test_visual_layout_for_actual_busy_week(self):
+        start=datetime(2026,12,14,tzinfo=ET)
+        end=start+timedelta(days=7)
+        specs=[(24,0,20,30,"BO5","FuttyNutty"),(21,0,22,0,"Coaching","Coaching with Cuffy Coaching"),
+               (23,1,22,0,"BO5","EXALT"),(22,3,22,0,"Coaching","Cuffy"),
+               (15,5,14,0,"MRC","TBD"),(16,5,17,0,"MRC","TBD"),(17,5,20,0,"MRC","TBD"),
+               (18,6,14,0,"MRC","TBD"),(19,6,17,0,"MRC","TBD"),(20,6,20,0,"MRC","TBD")]
+        rows=[dict(id=e,starts_at=start+timedelta(days=d,hours=h,minutes=m),format=f,
+                   opponent=n,duration=60 if f=="Coaching" else 120) for e,d,h,m,f,n in specs]
+        counts={e:{"yes":1,"maybe":0,"no":0} for e,*_ in specs}
+        links=[discord.ui.Button(label="Calendar subscription (.ics)",url="https://example.com/feed"),
+               discord.ui.Button(label="Google Calendar",url="https://example.com/calendar")]
+        pages=dashboard_pages(start,end,start,list(reversed(rows)),set(),counts,links)
+        self.assertEqual(len(pages),2)
+        all_text=[]
+        ids=[]
+        for index,(cards,files) in enumerate(pages):
+            self.assertEqual(files,[])
+            self.assertLessEqual(sum(component_count(c) for c in cards),40)
+            view=discord.ui.LayoutView(timeout=None)
+            for card in cards:
+                self.assertLessEqual(len(card.children),10)
+                view.add_item(card)
+            payload=view.to_components()
+            self.assertTrue(all(c["type"]==17 for c in payload))
+            children=[x for card in payload for x in card["components"]]
+            text="\n".join(x["content"] for x in children if x["type"]==10)
+            all_text.append(text)
+            ids.append([x["custom_id"] for group in children if group["type"]==1 for x in group["components"] if x.get("custom_id","").endswith(":details")])
+            if index==0:
+                self.assertEqual([x["label"] for x in children[-1]["components"]],["Calendar subscription (.ics)","Google Calendar"])
+        self.assertEqual(ids,[[f"scrim:{e}:details" for e in (24,21,23,22)],[f"scrim:{e}:details" for e in (15,16,17,18,19,20)]])
+        text="\n".join(all_text)
+        for day in ("Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"):
+            self.assertEqual(text.count(f"**{day} •"),1)
+        self.assertEqual(text.count("**Coaching with Cuffy**"),2)
+        self.assertEqual(text.count("**MRC**"),6)
+        self.assertNotIn("Cuffy Coaching",text)
+        self.assertNotIn(" • MRC • ",text)
+        self.assertNotIn("Saturday",all_text[0])
+        self.assertIn("Saturday",all_text[1])
+        self.assertIn("Sunday",all_text[1])
+
+    async def test_extremely_busy_day_stays_within_limits(self):
+        start=datetime(2026,12,14,tzinfo=ET)
+        rows=[dict(id=i,starts_at=start+timedelta(hours=i),format="MRC",opponent="MRC",duration=60) for i in range(1,13)]
+        pages=dashboard_pages(start,start+timedelta(days=7),start,rows,set(),{},[])
+        ids=[]
+        for cards,_ in pages:
+            self.assertLessEqual(sum(component_count(c) for c in cards),40)
+            for card in cards:
+                self.assertLessEqual(len(card.children),10)
+                for child in card.children:
+                    if isinstance(child,discord.ui.ActionRow):
+                        ids.extend(b.custom_id for b in child.children if b.custom_id.endswith(":details"))
+        self.assertEqual(ids,[f"scrim:{i}:details" for i in range(1,13)])
