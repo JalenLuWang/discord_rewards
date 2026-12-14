@@ -9,23 +9,21 @@ A Discord bot for KillSwitch's competitive team, using **Railway + PostgreSQL**.
 
 The bot maintains **one shared, pinned dashboard** in `#scrim-schedule`. It displays Monday–Sunday, with confirmed scrims, rest days and pending dates. The same message updates automatically when admins make changes and rolls over on Monday at midnight Eastern time (checked once per minute while online, or on startup after downtime). Future-week scrims can be entered ahead of time.
 
-### Always-visible matchup cards
+### Compact weekly schedule and private details
 
-Every matchup is named **KillSwitch vs. [Opponent]**. No team logos are required. Every confirmed matchup this week has an always-visible card integrated below the weekly overview, in chronological order:
+Each scheduled event displays its date, local start time, format and expected duration, followed by Available, Tentative, Unavailable and View Details buttons. Counts are shared with both reminder messages. Regular scrims use **KillSwitch vs. [Opponent]**; coaching and MRC use their own event names.
 
-- Date, local start time, BO3/BO5 and expected duration.
-- Up to three uploaded PNG, JPG or WebP opponent screenshots (4 MB each).
-- Available, Tentative and Unavailable attendance responses.
-- Starting six and substitutes, when assigned.
-- Individual Google Calendar event link and optional opponent faction link.
+View Details opens a private Discord modal with the attendance list, roster and notes. Submit the modal or run `/scrim details event_id:1` to view full details privately, including opponent screenshots, faction links and the individual calendar link. Close the modal with X. Discord does not support embedded scouting screenshots in modals.
 
-No dropdown is required. Discord Components V2 integrates the overview, cards, screenshots and per-match buttons into one message whenever its limits permit; larger schedules use ordered continuation messages. Editing or inserting a scrim automatically re-sorts the cards. At weekly rollover the pinned message is replaced in place and surplus continuation messages are deleted. Cancelled or moved-out-of-week scrims disappear from the dashboard. Attendance closes at the scheduled start. Editing a match preserves all existing RSVPs, even if the date, time or opponent changes. Changing the start time resets reminder timing only; players can still change their own votes. There is no match history interface or result tracking.
+The bot updates the schedule chronologically and uses continuation messages if Discord's component limits are reached. Weekly rollover removes old display pages, not stored attendance. Editing an event preserves votes; attendance closes at start. 
 
 ### Scheduling commands
 
 | Command | Purpose | Access |
 | --- | --- | --- |
-| `/scrim setup` | Select the schedule channel and optional shared calendar link | Manage Server |
+| `/scrim setup` | Select the schedule channel, optional reminder channel and shared calendar link | Manage Server |
+| `/scrim reminder-channel` | Set the separate reminder channel | Manage Server |
+| `/scrim details` | Privately view full event details and screenshots | Members |
 | `/scrim add` | Create a scrim with opponent, date, time, format and optional screenshot | Manage Server |
 | `/scrim edit` | Edit opponent, date, time, format, duration, faction URL, notes or replace image by event ID; preserve votes | Manage Server |
 | `/scrim cancel` | Cancel a scrim by event ID | Manage Server |
@@ -52,11 +50,12 @@ Use `/scrim edit event_id:1` and supply only fields you want to change: `opponen
 
 ### Reminders and schedule changes
 
-- At 11 AM Eastern (America/New_York, including daylight saving time), each confirmed scrim later that day receives an @everyone announcement in the schedule channel with opponent, start time, format and duration. Late additions or downtime can trigger a catch-up announcement if more than 15 minutes remain.
-- 15 minutes before each scrim, the bot tags everyone who submitted an RSVP, including Available, Tentative and Unavailable. If nobody responded, no final reminder is sent.
-- Both reminder messages are automatically deleted at the scheduled start, or on cancellation/rescheduling. Message IDs are persisted so cleanup resumes after restarts. The minute-based maintenance loop may run slightly after the target time.
-- The bot needs permission to mention @everyone in the schedule channel. Previous 24-hour and 1-hour reminders are disabled.
-- Edits preserve votes. A changed start time creates a new reminder schedule. Administrative confirmations, edits and cancellations go only to the existing points log channel.
+- At 11 AM Eastern, confirmed events later that day receive an @everyone announcement in #scrim. Catch-up announcements are sent when more than an hour remains.
+- One hour before the event, everyone who has RSVP'd is tagged (all statuses). If nobody has responded, the final reminder is skipped.
+- Both reminders include RSVP buttons with the same live counts as the dashboard. Vote changes never repeat the original ping.
+- Reminders disappear at the scheduled start or when an event is cancelled/rescheduled; the minute-based loop can take up to a minute while online, and cleanup resumes after restart.
+- The bot automatically finds a unique #scrim text channel or uses the configured reminder channel. To set it explicitly, run `/scrim reminder-channel channel:#scrim`. No reminders are sent to the dashboard when the separate channel is missing. Allow the bot to mention @everyone in #scrim.
+- Existing active reminders in the former schedule channel are moved without re-pinging. Administrative confirmations, edits and cancellations still go only to the points log channel.
 
 ### Calendar subscription
 
@@ -154,7 +153,8 @@ The Railway start command remains `python bot.py`. Run one replica. A public dom
 
 ```bash
 python -m pip install -r requirements.txt
-python -m py_compile bot.py points_core.py scrim_schedule.py
+python -m py_compile bot.py points_core.py scrim_schedule.py scrim_rsvp.py
+python -m unittest -v test_scrim_rsvp test_scrim_labels test_scrim_compact test_scrim_database
 ```
 
 Compilation checks syntax only. Use a separate test Discord guild and PostgreSQL database for the integration smoke tests in [SCRIM_SETUP.md](SCRIM_SETUP.md). Live deployment and command registration must still be verified.
