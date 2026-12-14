@@ -74,7 +74,7 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
         messages[201]=Message(201,"<@22> <@23>\nold reminder")
         async def fetch_message(mid): return messages[mid]
         schedule=SimpleNamespace(id=10,name="weekly-schedule",fetch_message=AsyncMock(side_effect=fetch_message))
-        scrim=SimpleNamespace(id=20,name="scrim",fetch_message=AsyncMock(side_effect=fetch_message))
+        scrim=SimpleNamespace(id=20,name="coaching",fetch_message=AsyncMock(side_effect=fetch_message))
         guild=SimpleNamespace(id=1,text_channels=[schedule,scrim],get_channel=lambda cid:{10:schedule,20:scrim}.get(cid),
                               get_member=lambda uid:SimpleNamespace(display_name=f"Player {uid}"))
         async def get_channel(guild,cid): return guild.get_channel(cid)
