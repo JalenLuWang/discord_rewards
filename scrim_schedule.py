@@ -456,7 +456,7 @@ def register(bot, require_admin, get_channel, run_event):
                     except discord.NotFound: pass
             await finish(i,"Schedule channel configured.")
 
-    @group.command(name="reminder-channel",description="Set the separate channel for event reminders")
+    @group.command(name="reminder-channel",description="Set the reminder channel for regular scrims")
     async def reminder_channel_cmd(i:discord.Interaction,channel:discord.TextChannel):
         if not await begin(i): return
         async with lock(i.guild_id):
@@ -608,23 +608,23 @@ def register(bot, require_admin, get_channel, run_event):
                 WHERE event_id=$1 AND kind=$2 AND scheduled_start=$3 AND batch=$4""",
                 post["event_id"],post["kind"],post["scheduled_start"],post["batch"])
 
-    async def reminder_destination(guild,cfg):
-        explicit = cfg["reminder_channel_id"]
+    async def reminder_destination(guild,cfg,row):
+        name = {"Coaching":"coaching","MRC":"mrc"}.get(row["format"],"scrim")
+        # Existing reminder-channel configuration continues to apply to scrims.
+        explicit = cfg["reminder_channel_id"] if name=="scrim" else None
         if explicit:
             channel = await get_channel(guild,explicit)
         else:
-            matches = [ch for ch in guild.text_channels if ch.name.casefold()=="scrim" and ch.id!=cfg["channel_id"]]
+            matches = [ch for ch in guild.text_channels if ch.name.casefold()==name and ch.id!=cfg["channel_id"]]
             channel = matches[0] if len(matches)==1 else None
         if channel and channel.id!=cfg["channel_id"]:
             return channel
+        # Never send @everyone in an unintended channel if the target is missing.
         return None
 
     async def sync_reminders(guild):
         cfg = await settings(guild.id)
         if not cfg:
-            return
-        destination = await reminder_destination(guild,cfg)
-        if not destination:
             return
         posts = await bot.pool.fetch("""SELECT p.* FROM scrim_reminder_posts p
             JOIN scrim_events e ON e.id=p.event_id
@@ -634,6 +634,9 @@ def register(bot, require_admin, get_channel, run_event):
         for post in posts:
             row = await event(guild.id,post["event_id"])
             if not row or row["starts_at"]<=datetime.now(timezone.utc):
+                continue
+            destination = await reminder_destination(guild,cfg,row)
+            if not destination:
                 continue
             responses = await bot.pool.fetch("SELECT user_id,answer FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",row["id"])
             counts = vote_counts(responses)
@@ -729,8 +732,6 @@ def register(bot, require_admin, get_channel, run_event):
                         await sync_reminders(guild)
                     except Exception:
                         log.exception("Reminder refresh failed; new reminder delivery will continue")
-                    channel=await reminder_destination(guild,cfg)
-                    if not channel: continue
                     local=now.astimezone(ET)
                     tomorrow=datetime.combine(local.date()+timedelta(days=1),datetime.min.time(),ET)
                     horizon=max(tomorrow,now+timedelta(hours=1))
@@ -739,8 +740,17 @@ def register(bot, require_admin, get_channel, run_event):
                     # Events added out of order still deliver earliest-starting
                     # reminders first when several become due in the same tick.
                     for r in sorted(upcoming,key=lambda r:(r["starts_at"],r["id"])):
-                        for kind in reminder_due(r["starts_at"],now):
-                            await send_reminder(guild,channel,r,kind)
+                        due=reminder_due(r["starts_at"],now)
+                        if not due:
+                            continue
+                        try:
+                            channel=await reminder_destination(guild,cfg,r)
+                            if not channel:
+                                continue
+                            for kind in due:
+                                await send_reminder(guild,channel,r,kind)
+                        except Exception:
+                            log.exception("Reminder delivery failed for event %s; continuing other events",r["id"])
             except Exception:
                 log.exception("Scrim maintenance failed for guild %s",guild.id)
 
