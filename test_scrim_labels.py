@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
-from scrim_schedule import event_title, event_kind, reminder_text, google_link, ics
+from scrim_schedule import event_title, event_kind, reminder_text, reminder_attendance, google_link, ics
 
 
 class EventLabelTests(unittest.TestCase):
@@ -47,6 +47,17 @@ class EventLabelTests(unittest.TestCase):
             for text in (morning,final):
                 self.assertIn("**Start:**",text)
                 self.assertIn(f"**Format:** {fmt} • 60 minutes",text)
+
+    def test_reminder_attendance_names_and_empty_groups(self):
+        responses = [{"user_id":23,"answer":"maybe"},{"user_id":22,"answer":"yes"},{"user_id":24,"answer":"yes"}]
+        fields = reminder_attendance(responses).fields
+        self.assertEqual([(f.name,f.value) for f in fields],
+                         [("✅ Going (2)","<@22>, <@24>"),("❔ Tentative (1)","<@23>"),("❌ Not free (0)","None")])
+        # Even a server much larger than this team fits Discord's field limits.
+        large = reminder_attendance([{"user_id":100000000000000000+i,"answer":"yes"} for i in range(100)])
+        self.assertLessEqual(len(large.fields[0].value),1024)
+        self.assertIn("more",large.fields[0].value)
+        self.assertEqual(large.fields[0].name,"✅ Going (100)")
 
     def test_calendar_titles_and_stable_event_ids(self):
         for fmt, name, title in (("BO5","Bobvrs","KillSwitch vs. Bobvrs"),

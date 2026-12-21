@@ -62,12 +62,14 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
                 self.id=mid
                 self.content=content
                 self.components=[]
+                self.embeds=[]
                 self.pinned=True
                 self.edits=[]
             async def edit(self,**kwargs):
                 self.edits.append(kwargs)
                 if kwargs.get("content") is not None: self.content=kwargs["content"]
                 self.view=kwargs["view"]
+                if "embed" in kwargs: self.embeds=[kwargs["embed"]]
                 return self
         messages[100]=Message(100)
         messages[200]=Message(200,"@everyone old reminder")
@@ -119,6 +121,7 @@ class CompactTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([x["label"] for x in buttons],["Available (1)","Tentative (1)","Unavailable (1)","View Details"])
             for mid in (200,201):
                 self.assertEqual([c.label for c in messages[mid].view.children],["Available (1)","Tentative (1)","Unavailable (1)"])
+                self.assertEqual([f.value for f in messages[mid].embeds[0].fields],["<@22>","<@33>","<@23>"])
                 self.assertFalse(messages[mid].edits[-1]["allowed_mentions"].everyone)
                 self.assertFalse(messages[mid].edits[-1]["allowed_mentions"].users)
         self.assertTrue(messages[201].content.startswith("<@22> <@23>\n"))

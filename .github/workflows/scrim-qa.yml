@@ -1,4 +1,4 @@
-name: Scrim RSVP QA
+name: Scrim RSVP and points QA
 on:
   push:
     branches: ['qa/**', main]
@@ -32,4 +32,4 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install -r requirements.txt
       - run: python -m compileall -q bot.py scrim_schedule.py scrim_rsvp.py
-      - run: python -m unittest -v test_scrim_rsvp test_scrim_labels test_scrim_compact test_scrim_database
+      - run: python -m unittest -v test_scrim_rsvp test_scrim_labels test_scrim_compact test_scrim_database test_points_changes

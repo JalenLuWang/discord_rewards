@@ -52,9 +52,9 @@ Use `/scrim edit event_id:1` and supply only fields you want to change: `opponen
 
 - At 11 AM Eastern, confirmed events later that day receive an @everyone announcement in the event's reminder channel. Catch-up announcements are sent when more than an hour remains.
 - One hour before the event, everyone who has RSVP'd is tagged (all statuses). If nobody has responded, the final reminder is skipped.
-- Both reminders include RSVP buttons with the same live counts as the dashboard. Vote changes never repeat the original ping. When multiple reminders are due together, they are sent by event start time, earliest first (event ID breaks ties). Previously delivered messages are not reordered.
+- Both reminders list the names of players who RSVP'd Going, Tentative or Not free, and include RSVP buttons with the same live counts as the dashboard. Names and counts refresh together when someone changes their RSVP. Vote changes never repeat the original ping. When multiple reminders are due together, they are sent by event start time, earliest first (event ID breaks ties). Previously delivered messages are not reordered.
 - Reminders disappear at the scheduled start or when an event is cancelled/rescheduled; the minute-based loop can take up to a minute while online, and cleanup resumes after restart.
-- Regular scrims use the configured reminder channel or a unique #scrim text channel; Coaching uses #coaching, and MRC uses #mrc. Both reminder times use the same routing. To configure regular scrims explicitly, run `/scrim reminder-channel channel:#scrim`. Dedicated coaching and MRC channels are discovered by exact name (case insensitive). Missing or ambiguous destinations are skipped, not redirected. Allow the bot to view, send messages, read history and mention @everyone in all three channels.
+- Regular scrims use the configured reminder channel or a unique #scrim text channel; Coaching uses #coaching, and MRC uses #mrc. Both reminder times use the same routing. To configure regular scrims explicitly, run `/scrim reminder-channel channel:#scrim`. Dedicated coaching and MRC channels are discovered by exact name (case insensitive). Missing or ambiguous destinations are skipped, not redirected. Allow the bot to view, send messages, embed links, read history and mention @everyone in all three channels.
 - Existing active reminders in a former destination are moved to the correct channel without re-pinging. Administrative confirmations, edits and cancellations still go only to the points log channel.
 
 ### Calendar subscription
@@ -114,6 +114,8 @@ Participation and performance awards stack. When players tie, their occupied per
 - `/points mrc-stage`: Award first and second MVP/SVP points for a stage/day.
 - `/points tournament`: Award full-day participation and performance bonuses.
 - `/points add`, `/points remove`: Bulk manual point adjustments (up to 25 server members) with mandatory `reason`.
+- `/points remove-rank rank:12 total_points:10 reason:Correction`: Deduct 10 points from the current #12 leaderboard account, including a member who left Discord. A private confirmation shows the exact account ID and balance; the selected account does not change if ranks shift.
+- `/points transfer source:#12 destination:#3 amount:10 reason:Correction`: Move points between two accounts. Both selectors accept a rank, mention or numeric Discord ID. Former members with an active stored balance can be senders; the recipient must be a current, non-bot server member. Confirm the two account IDs before applying. Both ledger entries commit together, balances never go negative, and transfers cannot consume points needed for a pending redemption.
 - `/points remove-player`: Clear all points and remove up to 25 members from the leaderboard, with reason.
 - `/points restore-player`: Restore eligible members at 0 points, with reason.
 - `/points leaderboard`, `/points balance`, `/points history`: View point records.
@@ -154,7 +156,7 @@ The Railway start command remains `python bot.py`. Run one replica. A public dom
 ```bash
 python -m pip install -r requirements.txt
 python -m py_compile bot.py points_core.py scrim_schedule.py scrim_rsvp.py
-python -m unittest -v test_scrim_rsvp test_scrim_labels test_scrim_compact test_scrim_database
+python -m unittest -v test_scrim_rsvp test_scrim_labels test_scrim_compact test_scrim_database test_points_changes
 ```
 
 Compilation checks syntax only. Use a separate test Discord guild and PostgreSQL database for the integration smoke tests in [SCRIM_SETUP.md](SCRIM_SETUP.md). Live deployment and command registration must still be verified.

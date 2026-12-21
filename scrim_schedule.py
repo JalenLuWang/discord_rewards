@@ -117,6 +117,26 @@ def reminder_due(start, now):
 def vote_counts(responses):
     return {answer: sum(r["answer"] == answer for r in responses) for answer in ("yes","maybe","no")}
 
+def reminder_attendance(responses):
+    """Show all three RSVP groups without adding mentions to the ping text."""
+    embed = discord.Embed(color=0x5865f2)
+    for answer, label in (("yes", "✅ Going"), ("maybe", "❔ Tentative"), ("no", "❌ Not free")):
+        ids = sorted({r["user_id"] for r in responses if r["answer"] == answer})
+        # Discord limits each embed field to 1,024 characters. Keep groups
+        # readable and report any overflow rather than cutting a mention in half.
+        names = []
+        for uid in ids:
+            candidate = ", ".join(names + [f"<@{uid}>"])
+            if len(candidate) > 980:
+                break
+            names.append(f"<@{uid}>")
+        remaining = len(ids) - len(names)
+        value = ", ".join(names) or "None"
+        if remaining:
+            value += f" (+{remaining} more)"
+        embed.add_field(name=f"{label} ({len(ids)})", value=value, inline=False)
+    return embed
+
 def google_link(row):
     fmt = lambda dt: dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return "https://calendar.google.com/calendar/render?" + urlencode({
@@ -657,9 +677,10 @@ def register(bot, require_admin, get_channel, run_event):
                 mentions = " ".join(re.findall(r"<@!?\d+>",msg.content.split("\n",1)[0]))
                 body = (mentions+"\n" if mentions else "")+body
             view = reminder_view(row,counts)
+            attendance = reminder_attendance(responses)
             if destination.id!=post["channel_id"]:
                 # Move old reminders without pinging anyone a second time.
-                new = await destination.send(body,view=view,allowed_mentions=NONE)
+                new = await destination.send(body,embed=attendance,view=view,allowed_mentions=NONE)
                 try:
                     await msg.delete()
                 except discord.NotFound:
@@ -672,8 +693,9 @@ def register(bot, require_admin, get_channel, run_event):
                     post["event_id"],post["kind"],post["scheduled_start"],post["batch"],destination.id,new.id)
             else:
                 labels = [getattr(child,"label",None) for action in msg.components for child in action.children]
-                if msg.content!=body or labels!=[child.label for child in view.children]:
-                    await msg.edit(content=body,view=view,allowed_mentions=NONE)
+                if (msg.content!=body or labels!=[child.label for child in view.children]
+                        or msg.embeds != [attendance]):
+                    await msg.edit(content=body,embed=attendance,view=view,allowed_mentions=NONE)
 
     async def send_reminder(guild,channel,row,kind):
         start = row["starts_at"]
@@ -682,27 +704,27 @@ def register(bot, require_admin, get_channel, run_event):
         if await bot.pool.fetchval("""SELECT 1 FROM scrim_reminder_posts
             WHERE event_id=$1 AND kind=$2 AND scheduled_start=$3 AND batch=-1""",eid,kind,start):
             return
+        responses = await bot.pool.fetch("SELECT user_id,answer FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",eid)
         if kind=="morning":
             batches = [(reminder_text(row,kind),discord.AllowedMentions(everyone=True,users=False,roles=False))]
         else:
             # All players who submitted an RSVP, including tentative and unavailable.
-            voters = await bot.pool.fetch("SELECT user_id FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",eid)
-            ids = [v["user_id"] for v in voters]
+            ids = [v["user_id"] for v in responses]
             batches = []
             for offset in range(0,len(ids),50):
                 batch = ids[offset:offset+50]
                 mentions = " ".join(f"<@{uid}>" for uid in batch)
                 batches.append((mentions+"\n"+reminder_text(row,kind),
                     discord.AllowedMentions(users=[discord.Object(id=uid) for uid in batch],everyone=False,roles=False)))
-        responses = await bot.pool.fetch("SELECT user_id,answer FROM scrim_rsvp WHERE event_id=$1 ORDER BY user_id",eid)
         counts = vote_counts(responses)
+        attendance = reminder_attendance(responses)
         for index,(content,allowed) in enumerate(batches):
             if datetime.now(timezone.utc)>=start:
                 break
             if await bot.pool.fetchval("""SELECT 1 FROM scrim_reminder_posts
                 WHERE event_id=$1 AND kind=$2 AND scheduled_start=$3 AND batch=$4""",eid,kind,start,index):
                 continue
-            msg = await channel.send(content,view=reminder_view(row,counts),allowed_mentions=allowed)
+            msg = await channel.send(content,embed=attendance,view=reminder_view(row,counts),allowed_mentions=allowed)
             await bot.pool.execute("""INSERT INTO scrim_reminder_posts(event_id,kind,scheduled_start,batch,channel_id,message_id)
                 VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING""",eid,kind,start,index,channel.id,msg.id)
         await bot.pool.execute("""INSERT INTO scrim_reminder_posts(event_id,kind,scheduled_start,batch,channel_id,removed)
