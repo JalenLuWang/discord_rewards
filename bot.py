@@ -159,9 +159,13 @@ async def notify_log(guild: discord.Guild, row):
     except (discord.Forbidden, discord.HTTPException):
         log.exception("Could not write transaction log for guild %s, tx %s", guild.id, row['id'])
 
-async def leaderboard_embed(guild_id: int) -> discord.Embed:
+async def leaderboard_rows(guild_id: int):
+    """Use exactly the display order when resolving an administrator's rank."""
     async with bot.pool.acquire() as db:
-        rows = await db.fetch("SELECT user_id, balance FROM balances WHERE guild_id=$1 AND is_active=TRUE AND balance > 0 ORDER BY balance DESC, user_id ASC LIMIT 20", guild_id)
+        return await db.fetch("SELECT user_id, balance FROM balances WHERE guild_id=$1 AND is_active=TRUE AND balance > 0 ORDER BY balance DESC, user_id ASC LIMIT 20", guild_id)
+
+async def leaderboard_embed(guild_id: int) -> discord.Embed:
+    rows = await leaderboard_rows(guild_id)
     embed = discord.Embed(title="🏆 MRC Points Leaderboard", description=points_summary(rows), color=0x5865f2)
     embed.add_field(name="🎁 Rewards", value=LEADERBOARD_REWARDS, inline=False)
     embed.set_footer(text="Updated automatically • Top 20 members • /points balance for your balance")
@@ -294,6 +298,190 @@ async def add(interaction: discord.Interaction, members: app_commands.Range[str,
 @app_commands.describe(members="Paste @mentions or user IDs, separated by spaces/commas (max 25)", total_points="Points deducted from EACH listed member", reason="Explanation for deduction")
 async def remove(interaction: discord.Interaction, members: app_commands.Range[str,1,1800], total_points: app_commands.Range[int,1,10000], reason: app_commands.Range[str,2,200]):
     await perform_bulk_adjustment(interaction,members,total_points,reason,deduct=True)
+
+def resolve_points_target(raw: str, ranked_rows) -> int:
+    """Resolve #rank, a bare rank, a mention or an ID to one immutable user ID."""
+    raw = raw.strip()
+    candidate = raw.removeprefix("#")
+    if candidate.isascii() and candidate.isdigit() and (raw.startswith("#") or len(candidate) <= 2):
+        rank = int(candidate)
+        if not 1 <= rank <= len(ranked_rows):
+            raise ValueError("That rank is not on the current leaderboard. Run /points leaderboard to check.")
+        return ranked_rows[rank - 1]["user_id"]
+    ids = parse_member_ids(raw)
+    if len(ids) != 1 or not 0 < ids[0] <= 2**63 - 1:
+        raise ValueError("Enter exactly one valid @mention, user ID or leaderboard rank (#1–#20).")
+    return ids[0]
+
+
+async def stored_player(guild_id: int, uid: int):
+    return await bot.pool.fetchrow("SELECT balance,is_active FROM balances WHERE guild_id=$1 AND user_id=$2", guild_id, uid)
+
+
+async def apply_transfer(guild_id: int, source: int, destination: int, amount: int, reason: str, actor_id: int):
+    """Atomic debit + credit and paired audit entries. Lock accounts in ID order."""
+    if source == destination:
+        raise ValueError("Choose two different players.")
+    if not 1 <= amount <= 10000 or not reason.strip():
+        raise ValueError("Enter 1–10,000 points and a reason.")
+    async with bot.pool.acquire() as db:
+        async with db.transaction():
+            # A new recipient may have no balance record yet.
+            await db.execute("INSERT INTO balances(guild_id,user_id,balance) VALUES($1,$2,0) ON CONFLICT DO NOTHING", guild_id, destination)
+            accounts = {}
+            for uid in sorted((source, destination)):
+                accounts[uid] = await db.fetchrow("SELECT balance,is_active FROM balances WHERE guild_id=$1 AND user_id=$2 FOR UPDATE", guild_id, uid)
+                if not accounts[uid] or not accounts[uid]["is_active"]:
+                    raise ValueError(f"<@{uid}> has no active points account. No points moved.")
+            if accounts[source]["balance"] < amount:
+                raise ValueError(f"The sender has only {accounts[source]['balance']} points. No points moved.")
+            # Do not move points already requested for an outstanding redemption.
+            pending = await db.fetchval("SELECT COALESCE(SUM(cost),0) FROM redemptions WHERE guild_id=$1 AND user_id=$2 AND status='pending'", guild_id, source)
+            if accounts[source]["balance"] - amount < pending:
+                raise ValueError("The sender has a pending redemption. Resolve it before transferring those points.")
+            rows = []
+            for uid, delta, action in ((source, -amount, "transfer_out"), (destination, amount, "transfer_in")):
+                after = accounts[uid]["balance"] + delta
+                audit_reason = (f"{reason} · Transfer to <@{destination}>" if delta < 0
+                                else f"{reason} · Transfer from <@{source}> · Debit #{rows[0]['id']}")
+                await db.execute("UPDATE balances SET balance=$3 WHERE guild_id=$1 AND user_id=$2", guild_id, uid, after)
+                rows.append(await db.fetchrow("INSERT INTO point_transactions(guild_id,user_id,delta,balance_after,action,reason,actor_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *", guild_id, uid, delta, after, action, audit_reason, actor_id))
+            return rows
+
+
+async def report_confirmed_change(guild, rows):
+    """Return a committed-action summary even if Discord logging/refresh fails."""
+    warning = ""
+    for row in rows:
+        try:
+            await notify_log(guild, row)
+        except Exception:
+            log.exception("Unexpected log error for transaction %s", row["id"])
+            warning = "\nSome Discord updates failed. The database history is saved."
+    try:
+        await update_leaderboard(guild)
+    except Exception:
+        log.exception("Could not refresh leaderboard after confirmed points change")
+        warning = "\nSome Discord updates failed. The database history is saved."
+    return "\n".join(f"• <@{r['user_id']}>: **{r['delta']:+}** → **{r['balance_after']}** points (transaction #{r['id']})" for r in rows) + warning
+
+
+class ConfirmPointsChange(discord.ui.View):
+    """Ephemeral, owner-only confirmation; never re-resolve a rank after preview."""
+    def __init__(self, owner_id, guild_id, execute):
+        super().__init__(timeout=120)
+        self.owner_id = owner_id
+        self.guild_id = guild_id
+        self.execute = execute
+        self.consumed = False
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.owner_id or interaction.guild_id != self.guild_id:
+            await interaction.response.send_message("Only the admin who requested this change can confirm it.", ephemeral=True)
+            return False
+        return await require_admin(interaction)
+
+    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        if self.consumed:
+            await interaction.response.send_message("This request was already handled.", ephemeral=True)
+            return
+        # Claim the request before awaiting any work so double-clicks cannot apply twice.
+        self.consumed = True
+        self.stop()
+        await interaction.response.edit_message(content="Processing points change…", view=None, allowed_mentions=discord.AllowedMentions.none())
+        try:
+            result = await self.execute(interaction)
+        except ValueError as exc:
+            result = str(exc)
+        except Exception:
+            log.exception("Confirmed points change failed")
+            result = "Something went wrong. Check the points log and history before retrying."
+        await interaction.edit_original_response(content=result, view=None, allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        if self.consumed:
+            await interaction.response.send_message("This request was already handled.", ephemeral=True)
+            return
+        self.consumed = True
+        self.stop()
+        await interaction.response.edit_message(content="Cancelled. No points changed.", view=None, allowed_mentions=discord.AllowedMentions.none())
+
+
+def account_label(uid, ranks):
+    rank = next((i for i, row in enumerate(ranks, 1) if row["user_id"] == uid), None)
+    return (f"#{rank} · " if rank else "") + f"<@{uid}> (ID: `{uid}`)"
+
+
+@points.command(name="remove-rank", description="Admin: deduct points using the current leaderboard position, even if the member left")
+@app_commands.describe(rank="Number shown next to the player on the leaderboard", total_points="Exact number of points to deduct", reason="Explanation for deduction")
+async def remove_rank(interaction: discord.Interaction, rank: app_commands.Range[int,1,20], total_points: app_commands.Range[int,1,10000], reason: app_commands.Range[str,2,200]):
+    if not await require_admin(interaction): return
+    await interaction.response.defer(ephemeral=True)
+    ranks = await leaderboard_rows(interaction.guild_id)
+    try:
+        uid = resolve_points_target(f"#{rank}", ranks)
+        previous = ranks[rank - 1]["balance"]
+        if total_points > previous:
+            raise ValueError(f"That player has only {previous} points.")
+        if not reason.strip():
+            raise ValueError("A reason is required.")
+    except ValueError as exc:
+        await interaction.followup.send(str(exc), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        return
+
+    async def execute(i):
+        row = await apply_delta(i.guild_id, uid, -total_points, "adjustment", reason, i.user.id)
+        return "**Points deducted.**\n" + await report_confirmed_change(i.guild, [row])
+
+    preview = (f"**Confirm deduction**\nPlayer: {account_label(uid, ranks)}\n"
+               f"Current balance: **{previous}**\nDeduct: **{total_points}** points\n"
+               f"Reason: {discord.utils.escape_markdown(reason)}\nCheck the account before confirming; ranks can change.")
+    await interaction.followup.send(preview, view=ConfirmPointsChange(interaction.user.id, interaction.guild_id, execute),
+                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@points.command(name="transfer", description="Admin: transfer points between players without creating or destroying points")
+@app_commands.describe(source="Sender: @mention, user ID or leaderboard rank (#1–#20)", destination="Recipient: @mention, user ID or leaderboard rank (#1–#20)", amount="Points to transfer", reason="Explanation for the transfer")
+async def transfer(interaction: discord.Interaction, source: app_commands.Range[str,1,100], destination: app_commands.Range[str,1,100], amount: app_commands.Range[int,1,10000], reason: app_commands.Range[str,2,200]):
+    if not await require_admin(interaction): return
+    await interaction.response.defer(ephemeral=True)
+    ranks = await leaderboard_rows(interaction.guild_id)
+    try:
+        sender = resolve_points_target(source, ranks)
+        recipient = resolve_points_target(destination, ranks)
+        if sender == recipient:
+            raise ValueError("Choose two different players.")
+        # The source can be a former member with a stored balance. The recipient
+        # must be a current human member of this server, even when entered by rank.
+        await resolve_bulk_members(interaction.guild, str(recipient))
+        origin = await stored_player(interaction.guild_id, sender)
+        target = await stored_player(interaction.guild_id, recipient)
+        if not origin or not origin["is_active"]:
+            raise ValueError("The sender has no active points account.")
+        if target and not target["is_active"]:
+            raise ValueError("The recipient was removed. Restore them before transferring points.")
+        if origin["balance"] < amount:
+            raise ValueError(f"The sender has only {origin['balance']} points.")
+        if not reason.strip():
+            raise ValueError("A reason is required.")
+    except ValueError as exc:
+        await interaction.followup.send(str(exc), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        return
+
+    async def execute(i):
+        await resolve_bulk_members(i.guild, str(recipient))
+        rows = await apply_transfer(i.guild_id, sender, recipient, amount, reason, i.user.id)
+        return f"**Transferred {amount} points.**\n" + await report_confirmed_change(i.guild, rows)
+
+    preview = (f"**Confirm transfer of {amount} points**\n"
+               f"From: {account_label(sender, ranks)} · **{origin['balance']}** points\n"
+               f"To: {account_label(recipient, ranks)} · **{target['balance'] if target else 0}** points\n"
+               f"Reason: {discord.utils.escape_markdown(reason)}\nCheck both accounts before confirming; ranks can change.")
+    await interaction.followup.send(preview, view=ConfirmPointsChange(interaction.user.id, interaction.guild_id, execute),
+                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
 
 async def award_event(guild_id: int, event_key: str, breakdown: dict[int, dict[str, int]], reason: str, actor_id: int):
     """Single atomic batch, transaction records + event idempotency in the same transaction."""

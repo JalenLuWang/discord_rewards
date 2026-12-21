@@ -13,11 +13,12 @@ from scrim_schedule import SCHEMA, ET, register
 
 
 class Message:
-    def __init__(self, channel, mid, content, view, allowed_mentions):
+    def __init__(self, channel, mid, content, view, allowed_mentions, embed=None):
         self.channel, self.id, self.content = channel, mid, content
         self.pinned = False
         self.edits = []
         self.allowed_mentions = allowed_mentions
+        self.embeds = [embed] if embed else []
         self.set_view(view)
 
     def set_view(self, view):
@@ -28,6 +29,8 @@ class Message:
         self.edits.append(kw)
         if kw.get("content") is not None:
             self.content = kw["content"]
+        if "embed" in kw:
+            self.embeds = [kw["embed"]] if kw["embed"] else []
         self.set_view(kw["view"])
         return self
 
@@ -45,7 +48,7 @@ class Channel:
         self.sent = []
 
     async def send(self, content="", **kw):
-        msg = Message(self, self.id*1000+len(self.sent)+1, content, kw["view"], kw.get("allowed_mentions"))
+        msg = Message(self, self.id*1000+len(self.sent)+1, content, kw["view"], kw.get("allowed_mentions"), kw.get("embed"))
         self.messages[msg.id] = msg
         self.sent.append(msg)
         return msg
@@ -99,6 +102,8 @@ class DatabaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
         first=scrim.sent[0]
         self.assertIn("Coaching today!",first.content)
         self.assertTrue(first.allowed_mentions.everyone)
+        self.assertEqual([(f.name, f.value) for f in first.embeds[0].fields],
+                         [("✅ Going (1)", "<@22>"), ("❔ Tentative (0)", "None"), ("❌ Not free (1)", "<@23>")])
         self.assertEqual([b.label for b in first.view.children],["Available (1)","Tentative (0)","Unavailable (1)"])
         await run_at(morning+timedelta(minutes=1))
         self.assertEqual(len(scrim.sent),1)
@@ -113,6 +118,7 @@ class DatabaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
         i.followup.send.assert_awaited_once_with("Attendance updated.",ephemeral=True)
         self.assertEqual(await pool.fetchval("SELECT answer FROM scrim_rsvp WHERE event_id=$1 AND user_id=33",eid),"maybe")
         self.assertEqual(first.view.children[1].label,"Tentative (1)")
+        self.assertEqual(first.embeds[0].fields[1].value,"<@33>")
         self.assertFalse(first.edits[-1]["allowed_mentions"].everyone)
         await run_at(start-timedelta(minutes=61))
         self.assertEqual(len(scrim.sent),1)
@@ -123,6 +129,16 @@ class DatabaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<@22> <@23> <@33>",final.content)
         self.assertFalse(final.allowed_mentions.everyone)
         self.assertEqual(final.view.children[1].label,"Tentative (1)")
+        self.assertEqual(final.embeds,first.embeds)
+        # Changing a vote refreshes both reminders while keeping the original pings.
+        i.data["custom_id"] = f"scrim:{eid}:yes"
+        Clock.instant = start-timedelta(minutes=45)
+        with patch("scrim_schedule.datetime",Clock):
+            await handler(i)
+        self.assertEqual(first.embeds[0].fields[0].value,"<@22>, <@33>")
+        self.assertEqual(final.embeds,first.embeds)
+        self.assertTrue(final.content.startswith("<@22> <@23> <@33>\n"))
+        self.assertFalse(final.edits[-1]["allowed_mentions"].users)
         await run_at(start-timedelta(minutes=15))
         self.assertEqual(len(scrim.sent),2)
         await run_at(start)
@@ -232,6 +248,10 @@ class DatabaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(mrc.sent),1)
         self.assertIn("MRC today!",mrc.sent[0].content)
         self.assertTrue(mrc.sent[0].allowed_mentions.everyone)
+        for msg in (mrc.sent[0], coaching.sent[0], *scrim.sent):
+            self.assertEqual(msg.embeds[0].fields[0].value,"<@22>")
+            self.assertEqual(msg.embeds[0].fields[1].value,"None")
+            self.assertEqual(msg.embeds[0].fields[2].value,"None")
         # Simulate an event previously posted in #scrim by the old deployment.
         _,coaching_id,_,_=events[2]
         old=coaching.sent[0]
@@ -253,6 +273,7 @@ class DatabaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await handler(i)
         i.followup.send.assert_awaited_once_with("Attendance updated.",ephemeral=True)
         self.assertEqual(coaching.sent[-1].view.children[1].label,"Tentative (1)")
+        self.assertEqual(coaching.sent[-1].embeds[0].fields[1].value,"<@33>")
         for start,eid,fmt,name in sorted(events):
             target={"MRC":mrc,"Coaching":coaching}.get(fmt,scrim)
             await run_at(start-timedelta(hours=1))
